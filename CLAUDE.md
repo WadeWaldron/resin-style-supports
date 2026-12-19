@@ -10,11 +10,11 @@ Resin Style Supports: an OrcaSlicer slicing-pipeline plugin that adds resin-styl
 
 * `resin_style_supports_design.md`: design doc. Design changes go here first, then into the code.
 
-* `deploy.sh`: runs the tests and copies the plugin into Orca's plugin folder (macOS).
+* `deploy.sh`: runs the tests and copies the plugin into Orca's plugin folder (macOS: `~/Library/Application Support/OrcaSlicer/orca_plugins/resin_style_supports.py/`), updating the installed version in `.install_state.json`.
 
 ## Commands
 
-* Tests: `uv run --no-project --with shapely --with numpy python -I test_resin_style_supports.py`. Remove `__pycache__` afterwards.
+* Tests: `uv run --no-project --with shapely --with numpy python -I test_resin_style_supports.py`. Remove `__pycache__` afterwards. The model runs use xy distance 0.35 mm and a 0-layer gap (`BASELINE` in the harness) so counts stay comparable across versions; don't change it casually. Record new results in the design doc's Testing section.
 
 * Deploy: `./deploy.sh` (Orca must be closed; the plugin must have been installed once through Orca).
 
