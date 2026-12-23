@@ -231,173 +231,68 @@ def plan(model, height, layer, **overrides):
     return layers, routes
 
 
-def main():
+failures = []
+ran = {}  # (name, layer) -> (layers, routes, sections): every plan the xy distance check looks at
+
+
+def check(condition, message):
+    if not condition:
+        failures.append(message)
+
+
+def keep(name, layer, layers, routes):
+    """Record a plan for the xy distance check, and return its sections."""
+    sections = routes.sections()
+    ran[name, layer] = (layers, routes, sections)
+    return sections
+
+
+def contacts_in(routes, low, high, left, right):
+    return [member for member in routes.members if member.contact and low <= member.top < high
+            and left <= member.end[0] <= right]
+
+
+def braces(routes):
+    return [m for m in routes.members if not m.contact and m.start != m.end]
+
+
+def top_width(routes, sections, member):
+    """Width of the piece of a member's top layer that holds its end."""
+    top = routes.indices(member)[-1]
+    piece = [part for part in plugin._parts(sections.get(top), 'Polygon') if part.distance(Point(member.end)) < 1e-6]
+    return max((part.bounds[2] - part.bounds[0] for part in piece), default=0)
+
+
+def test_models():
+    """Every model at three layer heights: contact counts barely change with layer height."""
     print(f"{'model':<16}{'layer':>6}{'routed':>8}{'dropped':>9}{'pillars':>9}")
-    results = {}
     for name, (model, height) in MODELS.items():
         for layer in (0.04, 0.08, 0.2):
             layers, routes = plan(model, height, layer)
-            sections = routes.sections()
-            results[name, layer] = (layers, routes, sections)
+            keep(name, layer, layers, routes)
             print(f'{name:<16}{layer:>6}{routes.accepted:>8}{routes.rejected:>9}{len(routes.pillars):>9}')
-
-    failures = []
-
-    def check(condition, message):
-        if not condition:
-            failures.append(message)
-
-    # a leaned tip on a pillar too short for its landing taper only widens as far as the pillar got (v2.5.0)
-    for layer in (0.04, 0.2):
-        layers, routes = plan(tucked_shelf, 6, layer, on_build_plate_only=False)
-        sections = routes.sections()
-        results['tucked shelf', layer] = (layers, routes, sections)  # joins the xy distance check below
-        tips = [m for m in routes.members if m.slant and math.dist(m.end, (0, 0)) < 0.1]
-        check(tips, f'tucked shelf @ {layer}: the island contact did not get a leaned tip')
-        if not tips:
-            continue
-        tip = tips[0]
-        stubs = [m for m in routes.members if m.land and not m.thin and math.dist(m.start, tip.start) < 1e-6]
-        check(stubs and stubs[0].top - stubs[0].bottom < stubs[0].land,
-              f'tucked shelf @ {layer}: expected a pillar shorter than its landing taper under the tip')
-        if not stubs:
-            continue
-
-        def width(index, member):
-            point = Point(member.center(routes.zs[index]))
-            piece = [part for part in plugin._parts(sections.get(index), 'Polygon') if part.distance(point) < 1e-6]
-            return max((part.bounds[2] - part.bounds[0] for part in piece), default=0)
-        joint = width(routes.indices(stubs[0])[-1], stubs[0])
-        widest = max(width(index, tip) for index in routes.indices(tip))
-        print(f'tucked shelf @ {layer}: pillar {stubs[0].top - stubs[0].bottom:.2f} mm tall, '
-              f'{joint:.2f} mm wide at the joint, tip at most {widest:.2f} mm wide')
-        check(widest <= joint + 0.02, f'tucked shelf @ {layer}: tip {widest:.2f} mm wide on a {joint:.2f} mm pillar')
-
-    # crowding rule: measured between contacts, and islands are exempt (v2.5.0)
-    for layer in (0.04, 0.2):
-        layers, routes = plan(crowded_pair(True), 6, layer, on_build_plate_only=False)
-        results['crowded islands', layer] = (layers, routes, routes.sections())  # joins the xy distance check below
-        near = [m for m in routes.members if m.contact and math.dist(m.end, (2, 0)) < 0.1 and abs(m.top - 3) < 0.25]
-        print(f'crowded islands @ {layer}: {routes.accepted} routed, {routes.rejected} dropped')
-        check(near and near[0].thin and not near[0].slant,
-              f'crowded islands @ {layer}: the island 2 mm from another support did not get a straight mini pillar')
-        layers, routes = plan(crowded_pair(False), 6, layer, on_build_plate_only=False)
-        results['crowded ledge', layer] = (layers, routes, routes.sections())
-        ledge = [m for m in routes.members if m.contact and abs(m.top - 3) < 0.25 and math.dist(m.end, (0, 0)) < 3]
-        print(f'crowded ledge @ {layer}: {routes.accepted} routed, {routes.rejected} dropped')
-        check(routes.rejected and not ledge,
-              f'crowded ledge @ {layer}: an overhang contact within the contact spacing of another support was routed')
-        check(not any(m.slant for m in routes.members), f'crowded ledge @ {layer}: a crowded contact leaned around the rule')
-
-    # angled tips: a contact with no room straight below leans instead of being dropped (v2.5.0)
-    for layer in (0.04, 0.2):
-        layers, routes = plan(tucked_island, 6, layer)
-        results['tucked island', layer] = (layers, routes, routes.sections())  # joins the xy distance check below
-        leaned = [m for m in routes.members if m.slant]
-        island = [m for m in leaned if math.dist(m.end, (0, 0)) < 0.1 and abs(m.top - 5) < 1e-6]
-        print(f'tucked island @ {layer}: {routes.accepted} routed, {routes.rejected} dropped, {len(leaned)} leaned tips')
-        check(island, f'tucked island @ {layer}: the island contact did not get a leaned tip')
-        for m in leaned:
-            lean = math.degrees(math.atan2(math.dist(m.start, m.end), m.top - m.bottom))
-            length = math.hypot(math.dist(m.start, m.end), m.top - m.bottom)
-            check(lean <= 45 + 1e-6, f'tucked island @ {layer}: a tip leans {lean:.1f}°, more than 45°')
-            check(abs(length - routes.settings['tip_length']) < 1e-6,
-                  f'tucked island @ {layer}: a leaned tip is {length:.2f} mm long, not the tip length')
-        _, upright = plan(tucked_island, 6, layer, tip_length=0)
-        check(not any(m.slant for m in upright.members), f'tucked island @ {layer}: tip length 0 still leaned')
-        if island:
-            m = island[0]
-            sections = results['tucked island', layer][2]
-            top = routes.indices(m)[-1]
-            piece = [part for part in plugin._parts(sections.get(top), 'Polygon') if part.distance(Point(m.end)) < 1e-6]
-            width = max(part.bounds[2] - part.bounds[0] for part in piece) if piece else 0
-            check(width <= routes.settings['tip_diameter'] + 0.02,
-                  f'tucked island @ {layer}: top layer of the leaned tip is {width:.2f} mm wide')
-    for name, (model, height) in MODELS.items():
-        leaned = sum(m.slant for m in results[name, 0.04][1].members)
-        if leaned:
-            print(f'{name}: {leaned} leaned tips at 0.04')
-
-    # side contacts: tall, thin parts not held in both directions get a tip against their wall (v2.6.0)
-    def side_tips(model, height, layer, **overrides):
-        layers, routes = plan(model, height, layer, **overrides)
-        _, plain = plan(model, height, layer, **{**overrides, 'side_contacts': False})
-        before = {(m.start, m.end, m.top) for m in plain.members if m.slant}
-        tips = [m for m in routes.members if m.slant and (m.start, m.end, m.top) not in before]
-        return layers, routes, plain, tips
-
-    for name, model, height, wanted in (('split post', split_post, 12, lambda m: m.end[0] > 2),
-                                        ('hanging post', hanging_post, 11, lambda m: m.end[0] > -1),
-                                        ('split rejoin', split_rejoin, 12, lambda m: m.end[0] > 1 and m.top < 9)):
-        for layer in (0.04, 0.2):
-            layers, routes, plain, tips = side_tips(model, height, layer, side_contacts=True)
-            sections = routes.sections()
-            results[name, layer] = (layers, routes, sections)  # joins the xy distance check below
-            heights = ', '.join(f'{m.top:.1f}' for m in tips)
-            print(f'{name} @ {layer}: {routes.sides} side contacts at Z {heights or "-"}, {routes.rejected} dropped')
-            check(tips and routes.sides == len(tips), f'{name} @ {layer}: expected side contacts, got {len(tips)}')
-            check(all(wanted(m) for m in tips), f'{name} @ {layer}: a side contact is on the wrong part ({heights})')
-            for m in tips:
-                lean = math.degrees(math.atan2(math.dist(m.start, m.end), m.top - m.bottom))
-                check(abs(lean - 45) < 1e-6, f'{name} @ {layer}: a side contact leans {lean:.1f}°, not 45°')
-                top = routes.indices(m)[-1]
-                solid = layers[top].solid
-                check(not solid.contains(Point(m.end)), f'{name} @ {layer}: a side contact ends inside the model')
-                tip_disc = Point(m.end).buffer(routes.settings['tip_diameter'] / 2)
-                overlap = tip_disc.intersection(solid).area / tip_disc.area
-                check(0.3 < overlap < 0.6, f'{name} @ {layer}: a side contact overlaps the wall by {overlap:.0%} of its top')
-            check(plain.sides == 0 and not any(m.slant for m in plain.members),
-                  f'{name} @ {layer}: side contacts off still added some')
-    check(plugin._settings('{}')['side_contacts'] is False, 'defaults: expected side contacts off')
-    _, routes, _, tips = side_tips(split_post, 12, 0.04, side_contacts=True, side_contact_ratio=20)
-    check(not tips, 'split post: a high ratio still added side contacts')
-    _, routes, _, tips = side_tips(split_post, 12, 0.04, side_contacts=True, tip_length=0)
-    check(not tips, 'split post: tip length 0 still added side contacts')
-
-    # bracing on the model: pillars standing on the model get braced (v2.4.0)
-    def braces(routes):
-        return [m for m in routes.members if not m.contact and m.start != m.end]
-
-    for layer in (0.08, 0.2):
-        layers, routes = plan(canopy, 21, layer, on_build_plate_only=False)
-        results['canopy', layer] = (layers, routes, routes.sections())  # joins the xy distance check below
-        landed = [p.member for p in routes.pillars if p.member.land and not p.member.thin]
-        found = braces(routes)
-        print(f'canopy @ {layer}: {routes.accepted} routed, {routes.rejected} dropped, '
-              f'{len(landed)} pillars on the model, {len(found)} braces')
-        check(routes.accepted and not any(p.member.foot for p in routes.pillars),
-              f'canopy @ {layer}: expected every pillar to stand on the model')
-        check(len(found) >= len(landed) // 2, f'canopy @ {layer}: pillars on the model got {len(found)} braces')
-        lowest = min((m.bottom for m in found), default=99)
-        check(lowest >= 2 + plugin._LANDING_MM - 1e-6,
-              f'canopy @ {layer}: a brace starts at Z {lowest:.2f}, below the top of the landing')
-        thin = {p.member.start for p in routes.pillars if p.member.thin}
-        check(not any(m.start in thin or m.end in thin for m in found), f'canopy @ {layer}: a mini pillar was braced')
-        _, bare = plan(canopy, 21, layer, on_build_plate_only=False, pillar_bracing='none')
-        check(not braces(bare), f'canopy @ {layer}: Pillar bracing None still added braces')
-    for name, (model, height) in MODELS.items():
-        _, loose = plan(model, height, 0.04, on_build_plate_only=False)
-        landed = {p.member.start for p in loose.pillars if p.member.land and not p.member.thin}
-        on_model = [m for m in braces(loose) if m.start in landed or m.end in landed]
-        if on_model:
-            print(f'{name} (plate only off): {len(on_model)} braces on pillars on the model')
-
     for name in MODELS:
-        counts = [results[name, layer][1].accepted + results[name, layer][1].rejected for layer in (0.04, 0.08, 0.2)]
+        counts = [ran[name, layer][1].accepted + ran[name, layer][1].rejected for layer in (0.04, 0.08, 0.2)]
         check(max(counts) <= max(2, 1.5 * min(counts)), f'{name}: contact count changes with layer height {counts}')
 
-    layers, routes, sections = results['ledge', 0.04]
-    check(routes.accepted >= 12, f'ledge: expected the 8 mm ledge to be covered, got {routes.accepted} contacts')
 
-    layers, routes, sections = results['spike', 0.04]
+def test_sampling():
+    """Coverage check, spike tips, stacked features, minimum area and the off-the-wall bump."""
+    routes = ran['ledge', 0.04][1]
+    check(routes.accepted >= 12, f'ledge: expected the 8 mm ledge to be covered, got {routes.accepted} contacts')
+    routes = ran['spike', 0.04][1]
     check(any(member.contact and abs(member.top - 2.0) < 1e-6 and math.dist(member.end, (0, 0)) < 0.1
               for member in routes.members), 'spike: the tip of the spike got no contact')
+    check(contacts_in(ran['arm over skirt', 0.04][1], 4.5, 99, -99, 99), 'arm over skirt: the arm got no contacts')
+    routes = ran['tiny bumps', 0.04][1]
+    check(routes.accepted + routes.rejected == 0, 'tiny bumps: bumps under the minimum area got contacts')
+    routes = ran['crease', 0.04][1]
+    check(routes.accepted + routes.rejected == 0, 'crease: a bump starting just off the wall was treated as an island')
 
-    def contacts_in(routes, low, high, left, right):
-        return [member for member in routes.members if member.contact and low <= member.top < high
-                and left <= member.end[0] <= right]
 
-    layers, routes, sections = results['lifted boot', 0.04]
+def test_island_support():
+    """Boots get several contacts in the band, the hem is covered at the island spacing, nothing else changes."""
+    routes = ran['lifted boot', 0.04][1]
     _, plain = plan(lifted_boot, 11, 0.04, island_support_height=0)
     boot = contacts_in(routes, 1.9, 3.6, 5, 11)
     check(len(boot) >= 3, f'lifted boot: expected the boot spread over 3+ contacts, got {len(boot)}')
@@ -405,7 +300,7 @@ def main():
     above = len(contacts_in(routes, 3.6, 99, -99, 99)), len(contacts_in(plain, 3.6, 99, -99, 99))
     check(above[0] == above[1], f'lifted boot: contacts above the band changed with island support on {above}')
 
-    layers, routes, sections = results['lifted hem', 0.04]
+    routes = ran['lifted hem', 0.04][1]
     spacing = plugin._settings('{}')['island_contact_spacing']
     hem = [member.end for member in contacts_in(routes, 1.9, 3.6, -99, 99)]
     far = max(min(math.dist((x, y), xy) for xy in hem)
@@ -416,55 +311,34 @@ def main():
         if name.startswith('lifted') or name == 'spike':
             continue
         _, off = plan(model, height, 0.04, island_support_height=0)
-        on = results[name, 0.04][1]
+        on = ran[name, 0.04][1]
         check((on.accepted, on.rejected) == (off.accepted, off.rejected),
               f'{name}: island support changed a model with no islands')
 
-    layers, routes, sections = results['tiny bumps', 0.04]
-    check(routes.accepted + routes.rejected == 0, 'tiny bumps: bumps under the minimum area got contacts')
 
-    layers, routes, sections = results['crease', 0.04]
-    check(routes.accepted + routes.rejected == 0, 'crease: a bump starting just off the wall was treated as an island')
+def test_tip_shape():
+    """The top layer of a tip is the tip diameter, and the vertical gap is that many whole layers."""
+    layers, routes, sections = ran['flared', 0.04]
+    tip = plugin._settings('{}')['tip_diameter']
+    member = next((m for m in routes.members if m.contact and m.neck and not m.thin), None)
+    if member is not None and sections.get(routes.indices(member)[-1]) is not None:
+        width = top_width(routes, sections, member)
+        check(width <= tip + 0.02, f'flared: top layer of a tip is {width:.2f} mm wide, expected {tip}')
 
-    # Only the top of a contact may come within the xy distance: radius × tan(threshold), threshold 30° here.
-    gap = BASELINE['xy_distance']
-    settings = plugin._settings('{}')
-
-    def contact_height(member):
-        if member.touch >= 0:  # island contact on a steep slope: the whole tip
-            return member.touch
-        radius = member.thin or settings['tip_diameter'] / 2
-        return radius * plugin.math.tan(plugin.math.radians(31))
-    for (name, layer), (layers, routes, sections) in results.items():
-        for index, shape in sections.items():
-            solid = layers[index].solid
-            if solid.is_empty:
-                continue
-            close = shape.intersection(solid.buffer(gap - 0.02))
-            if close.area < 1e-4:
-                continue
-            allowed = [Point(member.center(routes.zs[index])).buffer(settings['pillar_diameter'])
-                       for member in routes.members if index in routes.indices(member)
-                       and ((member.contact and routes.tops[index] > member.top - contact_height(member) - 1e-9)
-                            or (member.land and routes.zs[index] < member.bottom + member.land))]
-            stray = close.difference(shapely.union_all(allowed)) if allowed else close
-            check(stray.area < 1e-3, f'{name} @ {layer}: pins within the xy distance of the model at Z '
-                                     f'{layers[index].bottom:.2f} away from any contact ({stray.area:.4f} mm²)')
-
-    # Vertical contact gap in layers: the tip stops that many whole layers below the contact.
     for layer in (0.04, 0.2):
         for gap_layers in (0, 1, 2):
-            layers, routes = plan(MODELS['flared'][0], MODELS['flared'][1], layer, vertical_contact_gap_layers=gap_layers)
+            layers, routes = plan(flared, 8, layer, vertical_contact_gap_layers=gap_layers)
             bottoms = [item.bottom for item in layers]
-            for member in routes.members:
-                if member.contact:
-                    index = min(range(len(bottoms)), key=lambda i: abs(bottoms[i] - member.top))
-                    contact = index + gap_layers
-                    check(abs(bottoms[index] - member.top) < 1e-6 and contact < len(layers)
-                          and not layers[contact].solid.is_empty,
-                          f'flared @ {layer}, gap {gap_layers}: tip top at Z {member.top:.3f} is not {gap_layers} '
-                          f'whole layers below a contact')
-                    break
+            member = next(m for m in routes.members if m.contact)
+            index = min(range(len(bottoms)), key=lambda i: abs(bottoms[i] - member.top))
+            contact = index + gap_layers
+            check(abs(bottoms[index] - member.top) < 1e-6 and contact < len(layers)
+                  and not layers[contact].solid.is_empty,
+                  f'flared @ {layer}, gap {gap_layers}: tip top at Z {member.top:.3f} is not {gap_layers} '
+                  f'whole layers below a contact')
+
+
+def test_settings():
     for raw, message in (('{"vertical_contact_gap_layers": 0.5}', 'a fractional gap'),
                          ('{"vertical_contact_gap_layers": 11}', 'a gap over the limit')):
         try:
@@ -476,28 +350,17 @@ def main():
     check(defaults['vertical_contact_gap_layers'] == 1 and defaults['xy_distance'] == 0.3
           and defaults['threshold_angle'] == 30 and defaults['on_build_plate_only'] is True,
           'defaults: expected gap 1 layer, xy 0.3, threshold 30, on build plate only on')
+    check(defaults['foot_brim'] is False and defaults['foot_brim_width'] == 3.0,
+          'defaults: expected foot brim off, width 3 mm')
+    check(defaults['side_contacts'] is False, 'defaults: expected side contacts off')
+    html = plugin._config_html()
+    check(all(f'name="{key}"' in html for key in plugin._DEFAULTS), 'config dialog: a setting has no field')
 
-    layers, routes, sections = results['arm over skirt', 0.04]
-    arm = [member for member in routes.members if member.contact and member.top > 4.5]
-    check(arm, 'arm over skirt: the arm got no contacts')
 
-    layers, routes, sections = results['flared', 0.04]
-    tip = plugin._settings('{}')['tip_diameter']
-    for member in routes.members:
-        if member.contact and member.neck and not member.thin:
-            top = routes.indices(member)[-1]
-            shape = sections.get(top)
-            if shape is None:
-                continue
-            piece = [part for part in plugin._parts(shape, 'Polygon')
-                     if part.distance(Point(member.end)) < 1e-6]
-            width = max(part.bounds[2] - part.bounds[0] for part in piece) if piece else 0
-            check(width <= tip + 0.02, f'flared: top layer of a tip is {width:.2f} mm wide, expected {tip}')
-            break
-
-    # feet aren't cut off by the bounding box: each foot's first layer is whole, apart from the gap to the model
+def test_feet():
+    """Feet aren't cut off by the bounding box: each foot's first layer is whole, apart from the gap to the model."""
     for name in ('lifted hem', 'flared'):
-        layers, routes, sections = results[name, 0.04]
+        layers, routes, sections = ran[name, 0.04]
         cfg = routes.settings
         first = sections.get(0)
         feet = [m for m in routes.members if m.foot and m.bottom <= routes.ground + 1e-9]
@@ -505,17 +368,17 @@ def main():
         radius = shaft + (base - shaft) * (1 - (routes.zs[0] - routes.ground) / cfg['foot_height'])
         outside = 0
         for m in feet:
-            disc = Point(m.center(routes.zs[0])).buffer(radius * 0.98, quad_segs=16).difference(routes.keepout(0))
-            missing = disc.difference(first).area if first is not None else disc.area
+            foot = Point(m.center(routes.zs[0])).buffer(radius * 0.98, quad_segs=16).difference(routes.keepout(0))
+            missing = foot.difference(first).area if first is not None else foot.area
             check(missing < 0.01, f'{name}: a foot is missing {missing:.2f} mm² on the first layer')
-            outside += not routes.envelope.contains(disc)
+            outside += not routes.envelope.contains(foot)
         if name == 'lifted hem':
             check(outside > 0, 'lifted hem: expected some feet to reach past the bounding box')
         print(f'{name}: {outside} of {len(feet)} feet reach past the bounding box')
 
-    # foot brim: first layer only, wider than the feet, clear of the model, off by default
-    check(defaults['foot_brim'] is False and defaults['foot_brim_width'] == 3.0,
-          'defaults: expected foot brim off, width 3 mm')
+
+def test_foot_brim():
+    """First layer only, wider than the feet, clear of the model."""
     for name in ('lifted hem', 'flared'):
         model, height = MODELS[name]
         layers, plain = plan(model, height, 0.04)
@@ -537,6 +400,172 @@ def main():
                       f'{name}: foot brim comes {gap:.2f} mm from the model')
             print(f'{name}: first layer {before[0].area:.1f} mm² without brim, {first.area:.1f} mm² with')
 
+
+def test_angled_tips():
+    """A contact with no room straight below leans instead of being dropped."""
+    for layer in (0.04, 0.2):
+        layers, routes = plan(tucked_island, 6, layer)
+        sections = keep('tucked island', layer, layers, routes)
+        leaned = [m for m in routes.members if m.slant]
+        island = [m for m in leaned if math.dist(m.end, (0, 0)) < 0.1 and abs(m.top - 5) < 1e-6]
+        print(f'tucked island @ {layer}: {routes.accepted} routed, {routes.rejected} dropped, {len(leaned)} leaned tips')
+        check(island, f'tucked island @ {layer}: the island contact did not get a leaned tip')
+        for m in leaned:
+            lean = math.degrees(math.atan2(math.dist(m.start, m.end), m.top - m.bottom))
+            length = math.hypot(math.dist(m.start, m.end), m.top - m.bottom)
+            check(lean <= 45 + 1e-6, f'tucked island @ {layer}: a tip leans {lean:.1f}°, more than 45°')
+            check(abs(length - routes.settings['tip_length']) < 1e-6,
+                  f'tucked island @ {layer}: a leaned tip is {length:.2f} mm long, not the tip length')
+        _, upright = plan(tucked_island, 6, layer, tip_length=0)
+        check(not any(m.slant for m in upright.members), f'tucked island @ {layer}: tip length 0 still leaned')
+        if island:
+            width = top_width(routes, sections, island[0])
+            check(width <= routes.settings['tip_diameter'] + 0.02,
+                  f'tucked island @ {layer}: top layer of the leaned tip is {width:.2f} mm wide')
+    for name in MODELS:
+        leaned = sum(m.slant for m in ran[name, 0.04][1].members)
+        if leaned:
+            print(f'{name}: {leaned} leaned tips at 0.04')
+
+    # a leaned tip on a pillar too short for its landing taper only widens as far as the pillar got
+    for layer in (0.04, 0.2):
+        layers, routes = plan(tucked_shelf, 6, layer, on_build_plate_only=False)
+        sections = keep('tucked shelf', layer, layers, routes)
+        tips = [m for m in routes.members if m.slant and math.dist(m.end, (0, 0)) < 0.1]
+        check(tips, f'tucked shelf @ {layer}: the island contact did not get a leaned tip')
+        if not tips:
+            continue
+        tip = tips[0]
+        stubs = [m for m in routes.members if m.land and not m.thin and math.dist(m.start, tip.start) < 1e-6]
+        check(stubs and stubs[0].top - stubs[0].bottom < stubs[0].land,
+              f'tucked shelf @ {layer}: expected a pillar shorter than its landing taper under the tip')
+        if not stubs:
+            continue
+
+        def width(index, member):
+            point = Point(member.center(routes.zs[index]))
+            piece = [part for part in plugin._parts(sections.get(index), 'Polygon') if part.distance(point) < 1e-6]
+            return max((part.bounds[2] - part.bounds[0] for part in piece), default=0)
+        joint = width(routes.indices(stubs[0])[-1], stubs[0])
+        widest = max(width(index, tip) for index in routes.indices(tip))
+        print(f'tucked shelf @ {layer}: pillar {stubs[0].top - stubs[0].bottom:.2f} mm tall, '
+              f'{joint:.2f} mm wide at the joint, tip at most {widest:.2f} mm wide')
+        check(widest <= joint + 0.02, f'tucked shelf @ {layer}: tip {widest:.2f} mm wide on a {joint:.2f} mm pillar')
+
+
+def test_crowding():
+    """Measured between contacts, and islands are exempt."""
+    for layer in (0.04, 0.2):
+        layers, routes = plan(crowded_pair(True), 6, layer, on_build_plate_only=False)
+        keep('crowded islands', layer, layers, routes)
+        near = [m for m in routes.members if m.contact and math.dist(m.end, (2, 0)) < 0.1 and abs(m.top - 3) < 0.25]
+        print(f'crowded islands @ {layer}: {routes.accepted} routed, {routes.rejected} dropped')
+        check(near and near[0].thin and not near[0].slant,
+              f'crowded islands @ {layer}: the island 2 mm from another support did not get a straight mini pillar')
+        layers, routes = plan(crowded_pair(False), 6, layer, on_build_plate_only=False)
+        keep('crowded ledge', layer, layers, routes)
+        ledge = [m for m in routes.members if m.contact and abs(m.top - 3) < 0.25 and math.dist(m.end, (0, 0)) < 3]
+        print(f'crowded ledge @ {layer}: {routes.accepted} routed, {routes.rejected} dropped')
+        check(routes.rejected and not ledge,
+              f'crowded ledge @ {layer}: an overhang contact within the contact spacing of another support was routed')
+        check(not any(m.slant for m in routes.members), f'crowded ledge @ {layer}: a crowded contact leaned around the rule')
+
+
+def test_side_contacts():
+    """Tall, thin parts not held in both directions get a tip against their wall."""
+    def side_tips(model, height, layer, **overrides):
+        layers, routes = plan(model, height, layer, **overrides)
+        _, plain = plan(model, height, layer, **{**overrides, 'side_contacts': False})
+        before = {(m.start, m.end, m.top) for m in plain.members if m.slant}
+        tips = [m for m in routes.members if m.slant and (m.start, m.end, m.top) not in before]
+        return layers, routes, plain, tips
+
+    for name, model, height, wanted in (('split post', split_post, 12, lambda m: m.end[0] > 2),
+                                        ('hanging post', hanging_post, 11, lambda m: m.end[0] > -1),
+                                        ('split rejoin', split_rejoin, 12, lambda m: m.end[0] > 1 and m.top < 9)):
+        for layer in (0.04, 0.2):
+            layers, routes, plain, tips = side_tips(model, height, layer, side_contacts=True)
+            keep(name, layer, layers, routes)
+            heights = ', '.join(f'{m.top:.1f}' for m in tips)
+            print(f'{name} @ {layer}: {routes.sides} side contacts at Z {heights or "-"}, {routes.rejected} dropped')
+            check(tips and routes.sides == len(tips), f'{name} @ {layer}: expected side contacts, got {len(tips)}')
+            check(all(wanted(m) for m in tips), f'{name} @ {layer}: a side contact is on the wrong part ({heights})')
+            for m in tips:
+                lean = math.degrees(math.atan2(math.dist(m.start, m.end), m.top - m.bottom))
+                check(abs(lean - 45) < 1e-6, f'{name} @ {layer}: a side contact leans {lean:.1f}°, not 45°')
+                solid = layers[routes.indices(m)[-1]].solid
+                check(not solid.contains(Point(m.end)), f'{name} @ {layer}: a side contact ends inside the model')
+                tip_disc = Point(m.end).buffer(routes.settings['tip_diameter'] / 2)
+                overlap = tip_disc.intersection(solid).area / tip_disc.area
+                check(0.3 < overlap < 0.6, f'{name} @ {layer}: a side contact overlaps the wall by {overlap:.0%} of its top')
+            check(plain.sides == 0 and not any(m.slant for m in plain.members),
+                  f'{name} @ {layer}: side contacts off still added some')
+    _, _, _, tips = side_tips(split_post, 12, 0.04, side_contacts=True, side_contact_ratio=20)
+    check(not tips, 'split post: a high ratio still added side contacts')
+    _, _, _, tips = side_tips(split_post, 12, 0.04, side_contacts=True, tip_length=0)
+    check(not tips, 'split post: tip length 0 still added side contacts')
+
+
+def test_bracing():
+    """Pillars on the model are braced, every pillar on the canopy finds a clear neighbour, mini pillars never."""
+    for layer in (0.08, 0.2):
+        layers, routes = plan(canopy, 21, layer, on_build_plate_only=False)
+        keep('canopy', layer, layers, routes)
+        landed = [p.member for p in routes.pillars if p.member.land and not p.member.thin]
+        found = braces(routes)
+        print(f'canopy @ {layer}: {routes.accepted} routed, {routes.rejected} dropped, '
+              f'{len(landed)} pillars on the model, {len(found)} braces')
+        check(routes.accepted and not any(p.member.foot for p in routes.pillars),
+              f'canopy @ {layer}: expected every pillar to stand on the model')
+        bare = [m for m in landed if not any(m.start in (b.start, b.end) for b in found)]
+        check(not bare, f'canopy @ {layer}: {len(bare)} of {len(landed)} pillars on the model got no brace')
+        lowest = min((m.bottom for m in found), default=99)
+        check(lowest >= 2 + plugin._LANDING_MM - 1e-6,
+              f'canopy @ {layer}: a brace starts at Z {lowest:.2f}, below the top of the landing')
+        thin = {p.member.start for p in routes.pillars if p.member.thin}
+        check(not any(m.start in thin or m.end in thin for m in found), f'canopy @ {layer}: a mini pillar was braced')
+        _, plain = plan(canopy, 21, layer, on_build_plate_only=False, pillar_bracing='none')
+        check(not braces(plain), f'canopy @ {layer}: Pillar bracing None still added braces')
+    for name, (model, height) in MODELS.items():
+        _, loose = plan(model, height, 0.04, on_build_plate_only=False)
+        landed = {p.member.start for p in loose.pillars if p.member.land and not p.member.thin}
+        on_model = [m for m in braces(loose) if m.start in landed or m.end in landed]
+        if on_model:
+            print(f'{name} (plate only off): {len(on_model)} braces on pillars on the model')
+
+
+def test_xy_distance():
+    """No pin comes within the xy distance of the model, except at the top of a contact or where it lands."""
+    gap = BASELINE['xy_distance']
+    settings = plugin._settings('{}')
+
+    def contact_height(member):
+        if member.touch >= 0:  # island and side contacts: their own height
+            return member.touch
+        radius = member.thin or settings['tip_diameter'] / 2
+        return radius * math.tan(math.radians(31))
+    for (name, layer), (layers, routes, sections) in ran.items():
+        for index, shape in sections.items():
+            solid = layers[index].solid
+            if solid.is_empty:
+                continue
+            close = shape.intersection(solid.buffer(gap - 0.02))
+            if close.area < 1e-4:
+                continue
+            allowed = [Point(member.center(routes.zs[index])).buffer(settings['pillar_diameter'])
+                       for member in routes.members if index in routes.indices(member)
+                       and ((member.contact and routes.tops[index] > member.top - contact_height(member) - 1e-9)
+                            or (member.land and routes.zs[index] < member.bottom + member.land))]
+            stray = close.difference(shapely.union_all(allowed)) if allowed else close
+            check(stray.area < 1e-3, f'{name} @ {layer}: pins within the xy distance of the model at Z '
+                                     f'{layers[index].bottom:.2f} away from any contact ({stray.area:.4f} mm²)')
+
+
+def main():
+    for test in (test_models, test_sampling, test_island_support, test_tip_shape, test_settings, test_feet,
+                 test_foot_brim, test_angled_tips, test_crowding, test_side_contacts, test_bracing,
+                 test_xy_distance):  # last: it checks every plan kept by the others
+        test()
     if failures:
         print('\nFAILED')
         for failure in failures:

@@ -6,7 +6,7 @@
 # name = "Resin Style Supports"
 # description = "Resin-style point supports for FDM overhangs in OrcaSlicer 2.5.3, based on Resin Supports by Gartov. USE: In Process settings, add Resin Style Supports under Slicing Pipeline Plugin (not G-code post-processing). Turn native Enable support off. Slice and check Preview under model wall line types, not Support: pins use the model's filament and extrusion settings. CONFIGURE: Plugins > Config > Resin Style Supports for global settings, or Process > Plugin Configuration > Configure for a process override. Hover over a setting for its range and default. All support settings, including threshold angle, support/object xy distance and on build plate only, are set here, not in OrcaSlicer. Click Save settings, then re-slice. SEPARATE PART EXPORT: when enabled, writes the model and pins as two parts to a new .3mf at an absolute path instead of adding pins to the slice. Requires one object, one model part, one instance, and a non-belt printer without raft or support modifiers."
 # author = "Wade Waldron, based on Resin Supports by Gartov"
-# version = "2.6.0"
+# version = "2.6.1"
 # type = "slicing-pipeline"
 # ///
 """Resin Style Supports for OrcaSlicer 2.5.3.
@@ -106,7 +106,10 @@ _HELP = {
     'max_tips_per_pillar': 'Most contacts one pillar can carry, counting its own. Whole numbers only.',
     'threshold_angle': 'Overhangs steeper than this, measured from vertical, get contacts. Same meaning as OrcaSlicer\'s Threshold angle, but set only here.',
     'vertical_contact_gap_layers': 'Number of empty layers between the tip and the model above it. Zero means tips touch the model. One layer snaps off cleanly on minis.',
-    'xy_distance': 'Horizontal gap kept between the model and pillars, branches and braces. Tips and mini pillars only have to stay out of the model itself.',
+    'xy_distance': 'Horizontal gap kept between the model and every pin. Pins only come closer at the very top of a contact and where a pillar lands on the model.',
+    'pillar_bracing': 'How nearby pillars are braced: Cross adds both diagonals; Zigzag alternates a single diagonal; Dynamic uses Cross when at least three spans fit and Zigzag otherwise; None adds no braces. Each pillar braces to its nearest neighbour; if the model blocks every brace to it, the next nearest is tried.',
+    'export_separate_parts': 'Instead of adding pins to the slice, writes the model and pins as two selectable parts to a new 3MF at the export path.',
+    'separate_part_3mf_path': 'Absolute path to a new .3mf file in an existing folder, used when Export pins as a separate part is on. Existing files are never overwritten.',
     'on_build_plate_only': 'On: all supports stand on the bed, with nothing standing on the model (no mini pillars). Off: supports may also stand on the model when no route to the bed works.',
     'side_contacts': 'Adds tips against the sides of tall, thin parts (a staff, a cape edge) that stand too tall over what holds them, seen from above, in their narrowest direction. Each tip leans in from below at 45° and fuses to the wall over its last layers. Needs a tip length above zero.',
     'side_contact_ratio': 'How tall a part may stand over its holds, as a multiple of their narrowest width seen from above, before it gets a side contact. Higher means fewer side contacts.',
@@ -128,58 +131,62 @@ M138 188H197M138 209H197M138 230H197M138 251H197" stroke="#a96536" stroke-width=
 </svg>'''
 
 
-_BRACING_ROW = '<label title="Choose how nearby pillars are connected: Cross adds both diagonals; Zigzag alternates a single diagonal; Dynamic uses Cross when at least three spans fit and Zigzag otherwise; None adds no braces. Default: Zigzag. Braces that hit the model are skipped.">Pillar bracing<select name="pillar_bracing" title="Choose how nearby pillars are connected: Cross adds both diagonals; Zigzag alternates a single diagonal; Dynamic uses Cross when at least three spans fit and Zigzag otherwise; None adds no braces. Default: Zigzag. Braces that hit the model are skipped.">\n<option value="cross">Cross</option><option value="zigzag">Zigzag</option><option value="dynamic">Dynamic</option>\n<option value="none">None</option></select></label>'
-_EXPORT_ROWS = '<label><span>Export pins as a separate part</span><input type="checkbox" name="export_separate_parts" title="Off (default): generate pins in the same model part. On: export the model and pins as two selectable parts in one 3MF instead of adding pins to the slice."></label>\n<label><span>3MF export path</span><input type="text" name="separate_part_3mf_path" title="Default: blank. When separate part export is on, enter an absolute path to a new .3mf file in an existing folder. Existing files are never overwritten."></label>'
+_BRACING_MODES = (('cross', 'Cross'), ('zigzag', 'Zigzag'), ('dynamic', 'Dynamic'), ('none', 'None'))
+_CONFIG_GROUPS = (  # (key, label, unit); unit None is a checkbox, 'select' and 'text' are their own kinds
+    ('Contacts', (('contact_spacing', 'Contact spacing', 'mm'),
+                  ('min_overhang_area', 'Minimum overhang area', 'mm²'),
+                  ('threshold_angle', 'Threshold angle', 'deg'),
+                  ('tip_diameter', 'Tip diameter', 'mm'),
+                  ('tip_length', 'Tip length', 'mm'),
+                  ('vertical_contact_gap_layers', 'Vertical contact gap', 'layers'))),
+    ('Islands', (('island_support_height', 'Island support height', 'mm'),
+                 ('island_contact_spacing', 'Island contact spacing', 'mm'))),
+    ('Pillars', (('pillar_diameter', 'Pillar diameter', 'mm'),
+                 ('foot_diameter', 'Foot diameter', 'mm'),
+                 ('foot_height', 'Foot height', 'mm'),
+                 ('foot_brim', 'Foot brim', None),
+                 ('foot_brim_width', 'Foot brim width', 'mm'),
+                 ('pillar_bracing', 'Pillar bracing', 'select'),
+                 ('xy_distance', 'Support/object xy distance', 'mm'),
+                 ('on_build_plate_only', 'On build plate only', None))),
+    ('Mini pillars', (('max_mini_pillar_length', 'Maximum mini pillar length', 'mm'),
+                      ('mini_pillar_diameter', 'Mini pillar diameter', 'mm'))),
+    ('Branches', (('max_branch_length', 'Maximum branch length', 'mm'),
+                  ('max_tips_per_pillar', 'Maximum tips per pillar', ''))),
+    ('Side contacts', (('side_contacts', 'Side contacts', None),
+                       ('side_contact_ratio', 'Height to base ratio', ''),
+                       ('side_contact_min_height', 'Minimum height', 'mm'))),
+    ('Other', (('export_separate_parts', 'Export pins as a separate part', None),
+               ('separate_part_3mf_path', '3MF export path', 'text'))),
+)
+
+
+def _config_row(key, label, unit):
+    if unit is None:
+        help_text = escape(f'{_HELP[key]} Default: {"on" if _FLAGS[key] else "off"}.')
+        return (f'<label title="{help_text}"><span>{label}</span>'
+                f'<input type="checkbox" name="{key}" title="{help_text}"></label>')
+    if unit == 'select':
+        default = dict(_BRACING_MODES)[_DEFAULTS[key]]
+        help_text = escape(f'{_HELP[key]} Default: {default}.')
+        options = ''.join(f'<option value="{value}">{name}</option>' for value, name in _BRACING_MODES)
+        return f'<label title="{help_text}"><span>{label}</span><select name="{key}" title="{help_text}">{options}</select></label>'
+    if unit == 'text':
+        help_text = escape(f'{_HELP[key]} Default: blank.')
+        return f'<label title="{help_text}"><span>{label}</span><input type="text" name="{key}" title="{help_text}"></label>'
+    default, minimum, maximum = _NUMBERS[key]
+    step = '1' if key in _WHOLE_NUMBERS else 'any'
+    suffix = f' {unit}' if unit else ''
+    help_text = escape(f'{_HELP[key]} Range: {minimum} to {maximum}{suffix}. Default: {default}{suffix}.')
+    return (f'<label title="{help_text}"><span>{label} <small>{unit}</small></span>'
+            f'<input title="{help_text}" type="number" name="{key}" value="{default}" min="{minimum}" '
+            f'max="{maximum}" step="{step}" required></label>')
 
 
 def _config_html():
-        groups = (
-                ('Contacts', (('contact_spacing', 'Contact spacing', 'mm'),
-                              ('min_overhang_area', 'Minimum overhang area', 'mm²'),
-                              ('threshold_angle', 'Threshold angle', 'deg'),
-                              ('tip_diameter', 'Tip diameter', 'mm'),
-                              ('tip_length', 'Tip length', 'mm'),
-                              ('vertical_contact_gap_layers', 'Vertical contact gap', 'layers'))),
-                ('Islands', (('island_support_height', 'Island support height', 'mm'),
-                             ('island_contact_spacing', 'Island contact spacing', 'mm'))),
-                ('Pillars', (('pillar_diameter', 'Pillar diameter', 'mm'),
-                             ('foot_diameter', 'Foot diameter', 'mm'),
-                             ('foot_height', 'Foot height', 'mm'),
-                             ('foot_brim', 'Foot brim', None),
-                             ('foot_brim_width', 'Foot brim width', 'mm'),
-                             (None, _BRACING_ROW, 'html'),
-                             ('xy_distance', 'Support/object xy distance', 'mm'),
-                             ('on_build_plate_only', 'On build plate only', None))),
-                ('Mini pillars', (('max_mini_pillar_length', 'Maximum mini pillar length', 'mm'),
-                                  ('mini_pillar_diameter', 'Mini pillar diameter', 'mm'))),
-                ('Branches', (('max_branch_length', 'Maximum branch length', 'mm'),
-                              ('max_tips_per_pillar', 'Maximum tips per pillar', ''))),
-                ('Side contacts', (('side_contacts', 'Side contacts', None),
-                                   ('side_contact_ratio', 'Height to base ratio', ''),
-                                   ('side_contact_min_height', 'Minimum height', 'mm'))),
-                ('Other', ((None, _EXPORT_ROWS, 'html'),)),
-        )
-        sections = []
-        for title, fields in groups:
-                rows = []
-                for key, label, unit in fields:
-                        if unit == 'html':
-                                rows.append(label)
-                                continue
-                        if unit is None:
-                                help_text = escape(f'{_HELP[key]} Default: {"on" if _FLAGS[key] else "off"}.')
-                                rows.append(f'<label title="{help_text}"><span>{label}</span>'
-                                            f'<input type="checkbox" name="{key}" title="{help_text}"></label>')
-                                continue
-                        default, minimum, maximum = _NUMBERS[key]
-                        step = '1' if key in _WHOLE_NUMBERS else 'any'
-                        suffix = f' {unit}' if unit else ''
-                        help_text = escape(f'{_HELP[key]} Range: {minimum} to {maximum}{suffix}. Default: {default}{suffix}.')
-                        rows.append(f'<label title="{help_text}"><span>{label} <small>{unit}</small></span>'
-                                    f'<input title="{help_text}" type="number" name="{key}" value="{default}" min="{minimum}" '
-                                    f'max="{maximum}" step="{step}" required></label>')
-                sections.append(f'<fieldset><legend>{title}</legend>{"".join(rows)}</fieldset>')
-        return '''<!doctype html><html lang="en"><head><meta charset="utf-8">
+    sections = ''.join(f'<fieldset><legend>{title}</legend>{"".join(_config_row(*field) for field in fields)}</fieldset>'
+                       for title, fields in _CONFIG_GROUPS)
+    return '''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Resin Style Supports</title>
 <style>:root{color-scheme:light dark;accent-color:#008776}*{box-sizing:border-box}
 body{margin:12px;font:14px 'Segoe UI',sans-serif}form{max-width:35rem}fieldset{border:0;padding:0;margin:0 0 1rem;min-width:0}
@@ -191,7 +198,7 @@ header{display:flex;align-items:center;gap:.75rem;margin-bottom:1rem}
 header svg{width:96px;height:54px;flex:none}h1{font-size:1.15rem;line-height:1.25;margin:0}header small{display:block;margin-top:.2rem}
 output{display:block;margin:.5rem 0}output:empty{display:none}</style></head><body>
 <header>''' + _ARTWORK + '''<div><h1>Resin Style Supports</h1><small>based on Resin Supports by Gartov</small></div></header>
-<form id="settings">''' + ''.join(sections) + '''
+<form id="settings">''' + sections + '''
 <div class="actions"><button type="button" id="save">Save settings</button><button type="button" id="defaults">Load plugin defaults</button>
 <button type="button" id="restore">Restore inherited settings</button></div><output role="status" id="status"></output></form>
 <p>Copyright &copy; 2026 Wade Waldron (Resin Style Supports changes). Copyright &copy; 2026 Gartov (OrcaSlicer adaptation). Based on the work of Stavros Kasidis and BambuStudio contributors.
@@ -332,9 +339,35 @@ def _axis(low, high, step):
     return (low + high - (count - 1) * step) / 2 + step * np.arange(count)
 
 
+def _grid(footprint, spacing):
+    """Points of a grid at `spacing`, centred on the footprint's bounds, that fall inside it."""
+    left, low, right, high = footprint.bounds
+    xs, ys = np.meshgrid(_axis(left, right, spacing), _axis(low, high, spacing))
+    xs, ys = xs.ravel(), ys.ravel()
+    inside = shapely.contains_xy(footprint, xs, ys)
+    return list(zip(xs[inside].tolist(), ys[inside].tolist()))
+
+
+def _cover(footprint, held, spacing, place, cancelled):
+    """Call `place` at the middle of the biggest part of the footprint more than `spacing` from any
+    point in `held`, until no part bigger than (_COVERAGE_PART × spacing)² is left."""
+    reach = [Point(xy).buffer(spacing, quad_segs=8) for xy in held]
+    uncovered = footprint.difference(shapely.union_all(reach)) if reach else footprint
+    smallest = (_COVERAGE_PART * spacing) ** 2
+    for attempt in range(10000):
+        parts = [part for part in _parts(uncovered, 'Polygon') if part.area >= smallest]
+        if not parts:
+            break
+        if attempt % 64 == 0:
+            _check(cancelled)
+        xy = _inside_point(max(parts, key=lambda part: part.area))
+        place(xy)
+        uncovered = uncovered.difference(Point(xy).buffer(spacing, quad_segs=8))
+
+
 def _overhang_tangent(threshold):
-    """tan of the steepest slope that still needs support (0 means OrcaSlicer's auto: use 30°)."""
-    return math.tan(math.radians(min(89, threshold + 1) if threshold > 0 else 30))
+    """tan of the steepest slope that still needs support."""
+    return math.tan(math.radians(min(89, threshold + 1)))
 
 
 def _overhang_patches(layers, threshold, cancelled):
@@ -459,29 +492,16 @@ def _sample(layers, settings, threshold, cancelled):
             if add(patch.index, xy, tip):
                 mine.append(xy)
 
-        left, low, right, high = footprint.bounds
-        xs, ys = np.meshgrid(_axis(left, right, spacing), _axis(low, high, spacing))
-        xs, ys = xs.ravel(), ys.ravel()
-        inside = shapely.contains_xy(footprint, xs, ys)
-        for xy in zip(xs[inside].tolist(), ys[inside].tolist()):
+        for xy in _grid(footprint, spacing):
             index = locate(xy)
             if index is not None and add(index, xy, spacing):
                 mine.append(xy)
 
-        reach = [Point(xy).buffer(spacing, quad_segs=8) for xy in mine]
-        uncovered = footprint.difference(shapely.union_all(reach)) if reach else footprint
-        smallest = (_COVERAGE_PART * spacing) ** 2
-        for attempt in range(10000):
-            parts = [part for part in _parts(uncovered, 'Polygon') if part.area >= smallest]
-            if not parts:
-                break
-            if attempt % 64 == 0:
-                _check(cancelled)
-            xy = _inside_point(max(parts, key=lambda part: part.area))
+        def fill(xy):
             index = locate(xy)
             if index is not None:
                 add(index, xy, 0)
-            uncovered = uncovered.difference(Point(xy).buffer(spacing, quad_segs=8))
+        _cover(footprint, mine, spacing, fill, cancelled)
 
     steep = set()
     if settings['island_support_height'] > 0:
@@ -511,7 +531,6 @@ def _island_contacts(layers, patches, contacts, add, steep, settings, threshold,
     spacing = settings['island_contact_spacing']
     tip = settings['tip_diameter']
     tangent = _overhang_tangent(threshold)
-    smallest = (_COVERAGE_PART * spacing) ** 2
     starts = defaultdict(list)
     for patch in patches:
         if patch.island:
@@ -536,24 +555,10 @@ def _island_contacts(layers, patches, contacts, add, steep, settings, threshold,
                 steep.add((index, xy))
             mine.append(xy)
 
-        left, low, right, high = footprint.bounds
-        xs, ys = np.meshgrid(_axis(left, right, spacing), _axis(low, high, spacing))
-        xs, ys = xs.ravel(), ys.ravel()
-        inside = shapely.contains_xy(footprint, xs, ys)
-        for xy in zip(xs[inside].tolist(), ys[inside].tolist()):
+        for xy in _grid(footprint, spacing):
             if all(math.dist(xy, other) >= spacing / 2 for other in mine):
                 place(xy)
-        reach = [Point(xy).buffer(spacing, quad_segs=8) for xy in mine]
-        uncovered = footprint.difference(shapely.union_all(reach)) if reach else footprint
-        for attempt in range(10000):
-            parts = [part for part in _parts(uncovered, 'Polygon') if part.area >= smallest]
-            if not parts:
-                break
-            if attempt % 64 == 0:
-                _check(cancelled)
-            xy = _inside_point(max(parts, key=lambda part: part.area))
-            place(xy)
-            uncovered = uncovered.difference(Point(xy).buffer(spacing, quad_segs=8))
+        _cover(footprint, mine, spacing, place, cancelled)
 
     bands = []
     for index in range(1, len(layers)):
@@ -810,17 +815,25 @@ class _Routes:
             bottom = top - rise
             if bottom <= self.ground:
                 continue
-            below = bisect_right(self.tops, bottom + 1e-9)  # layers wholly below the tip's base
             for direction in range(12):
                 _check(self.cancelled)
                 angle = math.tau * direction / 12
                 base = (xy[0] + run * math.cos(angle), xy[1] + run * math.sin(angle))
-                tip = _Member(base, xy, bottom, top, rise, touch=touch, slant=True)
-                if self.clear(tip) and self.attach(below, base, plate_only, top=bottom, neck=0.0, contact=False,
-                                                   holds=xy, island=island):
-                    tip.wide = self.top_radius(self.members[-1])
-                    self.members.append(tip)
+                if self.seat(_Member(base, xy, bottom, top, rise, touch=touch, slant=True), plate_only, island):
                     return True
+        return False
+
+    def seat(self, tip, plate_only, island):
+        """Add a leaned tip if it's clear and something routes from its base (no second tip, never a mini pillar).
+
+        The tip widens no further than the top of the pillar it sits on.
+        """
+        below = bisect_right(self.tops, tip.bottom + 1e-9)  # layers wholly below the tip's base
+        if self.clear(tip) and self.attach(below, tip.start, plate_only, top=tip.bottom, neck=0.0, contact=False,
+                                           holds=tip.end, island=island):
+            tip.wide = self.top_radius(self.members[-1])
+            self.members.append(tip)
+            return True
         return False
 
     def top_radius(self, member):
@@ -871,7 +884,6 @@ class _Routes:
         bottom = top - rise
         if bottom <= self.ground:
             return False
-        below = bisect_right(self.tops, bottom + 1e-9)  # layers wholly below the tip's base
         end = (wall[0] + normal[0] * 0.01, wall[1] + normal[1] * 0.01)  # just off the wall, so it's clear
         facing = math.atan2(normal[1], normal[0])
         for turn in _SIDE_TURNS:
@@ -881,12 +893,8 @@ class _Routes:
             # the top may come right up to the wall until the tip is the xy distance clear of it
             away = math.tan(lean) * math.cos(math.radians(turn))
             touch = min(rise, (cfg['tip_diameter'] / 2 + cfg['xy_distance']) / away)
-            tip = _Member(base, end, bottom, top, rise, touch=touch, slant=True)
             # like an island contact, it skips the crowding rule: the part needs it
-            if self.clear(tip) and self.attach(below, base, plate_only, top=bottom, neck=0.0, contact=False,
-                                               holds=end, island=True):
-                tip.wide = self.top_radius(self.members[-1])
-                self.members.append(tip)
+            if self.seat(_Member(base, end, bottom, top, rise, touch=touch, slant=True), plate_only, island=True):
                 self.accepted += 1
                 self.sides += 1
                 return True
@@ -924,14 +932,17 @@ class _Routes:
                     continue
                 crossed = mode == 'cross' or (mode == 'dynamic' and count >= 3)
                 start, end = first.start, second.start
+                braced = False
                 for step in range(count):
                     bottom = low + step * distance
                     for source, target in ((start, end), (end, start)) if crossed else ((start, end),):
                         member = _Member(source, target, bottom, bottom + distance, contact=False)
                         if self.clear(member):
                             self.members.append(member)
+                            braced = True
                     start, end = end, start
-                break
+                if braced:
+                    break  # one braced neighbour per pillar; if the model blocks every span, try the next nearest
 
     def sections(self):
         cfg = self.settings
@@ -1089,6 +1100,12 @@ def _wall_points(part, axis, center):
     return points
 
 
+def _widen(*shapes):
+    """Convex hull of the given holds, ignoring None; None if there are none."""
+    shapes = [shape for shape in shapes if shape is not None]
+    return shapely.union_all(shapes).convex_hull if shapes else None
+
+
 def _side_contacts(routes, plate_only):
     """Add side contacts to tall, thin parts that aren't held in both directions.
 
@@ -1122,21 +1139,17 @@ def _side_contacts(routes, plate_only):
                     part.area < max(parts[k].area for k in children[prev[0]]):
                 hull, held = part.convex_hull, z  # split off a larger piece: held where it leaves it
             else:
-                hulls = [tracks[j][1] for j in prev if tracks[j][1] is not None]
-                hull = shapely.union_all(hulls).convex_hull if hulls else None
+                hull = _widen(*(tracks[j][1] for j in prev))
                 held = max(tracks[j][2] for j in prev)
             spots = [xy for xy in routes.holds.get(index, ()) if part.distance(Point(xy)) <= near]
             if spots:
-                hull = shapely.union_all([*([hull] if hull is not None else []),
-                                          shapely.MultiPoint(spots)]).convex_hull
-                held = z
+                hull, held = _widen(hull, shapely.MultiPoint(spots)), z
             if z - held >= least - 1e-9:
                 width, axis, center = _narrow(hull, part)
                 if z - held >= ratio * max(width, _MIN_BASE_MM) - 1e-9:
                     for wall, normal in _wall_points(part, axis, center):
                         if routes.side(index, wall, normal, plate_only):
-                            routes.holds[index].append(wall)
-                            hull = shapely.union_all([*([hull] if hull is not None else []), Point(wall)]).convex_hull
+                            hull = _widen(hull, Point(wall))
                             break
                     else:
                         routes.missed(index)

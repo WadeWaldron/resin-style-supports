@@ -61,10 +61,9 @@ Open **Plugins → Config → Resin Style Supports** for global settings, or **P
 
 * **Pillar diameter** (1.2 mm): Diameter of pillars, branches and braces.
 * **Foot diameter** (8 mm) and **Foot height** (1 mm): The flared foot where a pillar meets the bed. Feet are always printed whole, even where they reach past the model's outline seen from above.
-
 * **Foot brim** (off) and **Foot brim width** (3 mm): A single-layer brim on the first layer around every pillar foot on the bed, so lone pillars carrying many branches stay down. Brims close together merge.
-* **Pillar bracing** (Zigzag): Cross, Zigzag, Dynamic or None. Applies to pillars on the bed and on the model; mini pillars are never braced.
-* **Support/object xy distance** (0.3 mm): Sideways gap between the model and pillars, branches and braces.
+* **Pillar bracing** (Zigzag): Cross, Zigzag, Dynamic or None. Applies to pillars on the bed and on the model; mini pillars are never braced. Each pillar braces to its nearest neighbour, or the next nearest if the model is in the way.
+* **Support/object xy distance** (0.3 mm): Sideways gap between the model and every pin, except at the very top of a contact and where a pillar lands on the model.
 * **On build plate only** (on): All supports stand on the bed. Turn it off to let supports stand on the model, including mini pillars, when no route to the bed works.
 
 ### Mini pillars
