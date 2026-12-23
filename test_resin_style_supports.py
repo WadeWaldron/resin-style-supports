@@ -116,6 +116,62 @@ def lifted_hem(z):
     return disc(8) if z < 3.5 else disc(4)
 
 
+def canopy(z):
+    """A wide square base, a thin column, and a flat plate 18 mm up: nothing under the plate can reach the bed."""
+    if z < 2:
+        return box(-10, -10, 10, 10)
+    if z < 20:
+        return disc(1.5)
+    return disc(7) if z < 21 else None
+
+
+def tucked_island(z):
+    """An island starting in mid-air at Z 5 over (0, 0), beside a thin post that rises to Z 4.5.
+
+    The post (r 0.31 at x 0.45) comes within 0.14 mm of the line straight below the island but never
+    under it, so a vertical tip or pillar can't keep the xy distance there; a leaned tip can.
+    """
+    shapes = []
+    if z < 4.5:
+        shapes.append(disc(0.31, 0.45))
+    if 5 <= z < 5.5:
+        shapes.append(disc(0.05 + 0.95 * (z - 5) / 0.5))
+    elif z >= 5.5:
+        shapes.append(disc(1))
+    return shapely.union_all(shapes) if shapes else None
+
+
+def crowded_pair(island):
+    """A wide slab, an island at (0, 0) starting at Z 4, and 2 mm away either an island or a ledge at Z 3.
+
+    The slab blocks every route to the bed, so all supports stand on the model (on build plate only off).
+    """
+    def model(z):
+        shapes = [box(-6, -6, 6, 6)] if z < 1 else []
+        if 4 <= z < 6:
+            shapes.append(disc(min(0.8, 0.05 + 0.75 * (z - 4) / 0.3)))
+        if island and 3 <= z < 3.5:
+            shapes.append(disc(min(0.8, 0.05 + 0.75 * (z - 3) / 0.3), 2))
+        if not island and 1 <= z < 3.5:
+            shapes.append(disc(1.2 if z >= 3 else 0.3, 2))
+        return shapely.union_all(shapes) if shapes else None
+    return model
+
+
+def tucked_shelf(z):
+    """An island at Z 5 beside a post up to Z 4.8, over a shelf at Z 3: a leaned tip lands less than a landing above it."""
+    shapes = []
+    if z < 3:
+        shapes.append(box(-4, -4, 4, 4))
+    elif z < 4.8:
+        shapes.append(disc(0.31, 0.45))
+    if 5 <= z < 5.5:
+        shapes.append(disc(0.05 + 0.95 * (z - 5) / 0.5))
+    elif z >= 5.5:
+        shapes.append(disc(1))
+    return shapely.union_all(shapes) if shapes else None
+
+
 MODELS = {
     'lifted boot': (lifted_boot, 11),
     'lifted hem': (lifted_hem, 6),
@@ -166,6 +222,105 @@ def main():
     def check(condition, message):
         if not condition:
             failures.append(message)
+
+    # a leaned tip on a pillar too short for its landing taper only widens as far as the pillar got (v2.5.0)
+    for layer in (0.04, 0.2):
+        layers, routes = plan(tucked_shelf, 6, layer, on_build_plate_only=False)
+        sections = routes.sections()
+        results['tucked shelf', layer] = (layers, routes, sections)  # joins the xy distance check below
+        tips = [m for m in routes.members if m.slant and math.dist(m.end, (0, 0)) < 0.1]
+        check(tips, f'tucked shelf @ {layer}: the island contact did not get a leaned tip')
+        if not tips:
+            continue
+        tip = tips[0]
+        stubs = [m for m in routes.members if m.land and not m.thin and math.dist(m.start, tip.start) < 1e-6]
+        check(stubs and stubs[0].top - stubs[0].bottom < stubs[0].land,
+              f'tucked shelf @ {layer}: expected a pillar shorter than its landing taper under the tip')
+        if not stubs:
+            continue
+
+        def width(index, member):
+            point = Point(member.center(routes.zs[index]))
+            piece = [part for part in plugin._parts(sections.get(index), 'Polygon') if part.distance(point) < 1e-6]
+            return max((part.bounds[2] - part.bounds[0] for part in piece), default=0)
+        joint = width(routes.indices(stubs[0])[-1], stubs[0])
+        widest = max(width(index, tip) for index in routes.indices(tip))
+        print(f'tucked shelf @ {layer}: pillar {stubs[0].top - stubs[0].bottom:.2f} mm tall, '
+              f'{joint:.2f} mm wide at the joint, tip at most {widest:.2f} mm wide')
+        check(widest <= joint + 0.02, f'tucked shelf @ {layer}: tip {widest:.2f} mm wide on a {joint:.2f} mm pillar')
+
+    # crowding rule: measured between contacts, and islands are exempt (v2.5.0)
+    for layer in (0.04, 0.2):
+        layers, routes = plan(crowded_pair(True), 6, layer, on_build_plate_only=False)
+        results['crowded islands', layer] = (layers, routes, routes.sections())  # joins the xy distance check below
+        near = [m for m in routes.members if m.contact and math.dist(m.end, (2, 0)) < 0.1 and abs(m.top - 3) < 0.25]
+        print(f'crowded islands @ {layer}: {routes.accepted} routed, {routes.rejected} dropped')
+        check(near and near[0].thin and not near[0].slant,
+              f'crowded islands @ {layer}: the island 2 mm from another support did not get a straight mini pillar')
+        layers, routes = plan(crowded_pair(False), 6, layer, on_build_plate_only=False)
+        results['crowded ledge', layer] = (layers, routes, routes.sections())
+        ledge = [m for m in routes.members if m.contact and abs(m.top - 3) < 0.25 and math.dist(m.end, (0, 0)) < 3]
+        print(f'crowded ledge @ {layer}: {routes.accepted} routed, {routes.rejected} dropped')
+        check(routes.rejected and not ledge,
+              f'crowded ledge @ {layer}: an overhang contact within the contact spacing of another support was routed')
+        check(not any(m.slant for m in routes.members), f'crowded ledge @ {layer}: a crowded contact leaned around the rule')
+
+    # angled tips: a contact with no room straight below leans instead of being dropped (v2.5.0)
+    for layer in (0.04, 0.2):
+        layers, routes = plan(tucked_island, 6, layer)
+        results['tucked island', layer] = (layers, routes, routes.sections())  # joins the xy distance check below
+        leaned = [m for m in routes.members if m.slant]
+        island = [m for m in leaned if math.dist(m.end, (0, 0)) < 0.1 and abs(m.top - 5) < 1e-6]
+        print(f'tucked island @ {layer}: {routes.accepted} routed, {routes.rejected} dropped, {len(leaned)} leaned tips')
+        check(island, f'tucked island @ {layer}: the island contact did not get a leaned tip')
+        for m in leaned:
+            lean = math.degrees(math.atan2(math.dist(m.start, m.end), m.top - m.bottom))
+            length = math.hypot(math.dist(m.start, m.end), m.top - m.bottom)
+            check(lean <= 45 + 1e-6, f'tucked island @ {layer}: a tip leans {lean:.1f}°, more than 45°')
+            check(abs(length - routes.settings['tip_length']) < 1e-6,
+                  f'tucked island @ {layer}: a leaned tip is {length:.2f} mm long, not the tip length')
+        _, upright = plan(tucked_island, 6, layer, tip_length=0)
+        check(not any(m.slant for m in upright.members), f'tucked island @ {layer}: tip length 0 still leaned')
+        if island:
+            m = island[0]
+            sections = results['tucked island', layer][2]
+            top = routes.indices(m)[-1]
+            piece = [part for part in plugin._parts(sections.get(top), 'Polygon') if part.distance(Point(m.end)) < 1e-6]
+            width = max(part.bounds[2] - part.bounds[0] for part in piece) if piece else 0
+            check(width <= routes.settings['tip_diameter'] + 0.02,
+                  f'tucked island @ {layer}: top layer of the leaned tip is {width:.2f} mm wide')
+    for name, (model, height) in MODELS.items():
+        leaned = sum(m.slant for m in results[name, 0.04][1].members)
+        if leaned:
+            print(f'{name}: {leaned} leaned tips at 0.04')
+
+    # bracing on the model: pillars standing on the model get braced (v2.4.0)
+    def braces(routes):
+        return [m for m in routes.members if not m.contact and m.start != m.end]
+
+    for layer in (0.08, 0.2):
+        layers, routes = plan(canopy, 21, layer, on_build_plate_only=False)
+        results['canopy', layer] = (layers, routes, routes.sections())  # joins the xy distance check below
+        landed = [p.member for p in routes.pillars if p.member.land and not p.member.thin]
+        found = braces(routes)
+        print(f'canopy @ {layer}: {routes.accepted} routed, {routes.rejected} dropped, '
+              f'{len(landed)} pillars on the model, {len(found)} braces')
+        check(routes.accepted and not any(p.member.foot for p in routes.pillars),
+              f'canopy @ {layer}: expected every pillar to stand on the model')
+        check(len(found) >= len(landed) // 2, f'canopy @ {layer}: pillars on the model got {len(found)} braces')
+        lowest = min((m.bottom for m in found), default=99)
+        check(lowest >= 2 + plugin._LANDING_MM - 1e-6,
+              f'canopy @ {layer}: a brace starts at Z {lowest:.2f}, below the top of the landing')
+        thin = {p.member.start for p in routes.pillars if p.member.thin}
+        check(not any(m.start in thin or m.end in thin for m in found), f'canopy @ {layer}: a mini pillar was braced')
+        _, bare = plan(canopy, 21, layer, on_build_plate_only=False, pillar_bracing='none')
+        check(not braces(bare), f'canopy @ {layer}: Pillar bracing None still added braces')
+    for name, (model, height) in MODELS.items():
+        _, loose = plan(model, height, 0.04, on_build_plate_only=False)
+        landed = {p.member.start for p in loose.pillars if p.member.land and not p.member.thin}
+        on_model = [m for m in braces(loose) if m.start in landed or m.end in landed]
+        if on_model:
+            print(f'{name} (plate only off): {len(on_model)} braces on pillars on the model')
 
     for name in MODELS:
         counts = [results[name, layer][1].accepted + results[name, layer][1].rejected for layer in (0.04, 0.08, 0.2)]
@@ -279,6 +434,48 @@ def main():
             width = max(part.bounds[2] - part.bounds[0] for part in piece) if piece else 0
             check(width <= tip + 0.02, f'flared: top layer of a tip is {width:.2f} mm wide, expected {tip}')
             break
+
+    # feet aren't cut off by the bounding box: each foot's first layer is whole, apart from the gap to the model
+    for name in ('lifted hem', 'flared'):
+        layers, routes, sections = results[name, 0.04]
+        cfg = routes.settings
+        first = sections.get(0)
+        feet = [m for m in routes.members if m.foot and m.bottom <= routes.ground + 1e-9]
+        shaft, base = cfg['pillar_diameter'] / 2, max(cfg['pillar_diameter'], cfg['foot_diameter']) / 2
+        radius = shaft + (base - shaft) * (1 - (routes.zs[0] - routes.ground) / cfg['foot_height'])
+        outside = 0
+        for m in feet:
+            disc = Point(m.center(routes.zs[0])).buffer(radius * 0.98, quad_segs=16).difference(routes.keepout(0))
+            missing = disc.difference(first).area if first is not None else disc.area
+            check(missing < 0.01, f'{name}: a foot is missing {missing:.2f} mm² on the first layer')
+            outside += not routes.envelope.contains(disc)
+        if name == 'lifted hem':
+            check(outside > 0, 'lifted hem: expected some feet to reach past the bounding box')
+        print(f'{name}: {outside} of {len(feet)} feet reach past the bounding box')
+
+    # foot brim: first layer only, wider than the feet, clear of the model, off by default
+    check(defaults['foot_brim'] is False and defaults['foot_brim_width'] == 3.0,
+          'defaults: expected foot brim off, width 3 mm')
+    for name in ('lifted hem', 'flared'):
+        model, height = MODELS[name]
+        layers, plain = plan(model, height, 0.04)
+        _, brimmed = plan(model, height, 0.04, foot_brim=True)
+        before, after = plain.sections(), brimmed.sections()
+        check(set(before) == set(after) and all(before[i].equals(after[i]) for i in before if i != 0),
+              f'{name}: foot brim changed layers above the first')
+        feet = [m for m in brimmed.members if m.foot and m.bottom <= brimmed.ground + 1e-9]
+        first = after.get(0)
+        check(feet and first is not None and first.area > before[0].area + 1,
+              f'{name}: foot brim added nothing to the first layer')
+        if first is not None:
+            check(all(first.contains(Point(m.center(brimmed.zs[0]))) for m in feet),
+                  f'{name}: a foot is not inside the brim')
+            model_first = layers[0].solid
+            if not model_first.is_empty:
+                gap = first.difference(before[0]).distance(model_first)
+                check(gap >= plugin._settings('{}')['xy_distance'] - 0.01,
+                      f'{name}: foot brim comes {gap:.2f} mm from the model')
+            print(f'{name}: first layer {before[0].area:.1f} mm² without brim, {first.area:.1f} mm² with')
 
     if failures:
         print('\nFAILED')

@@ -82,7 +82,7 @@ All plugin settings, grouped as in the config dialog. Defaults in parentheses ar
 
 * **Tip diameter** (0.8 mm): Diameter where a pin touches the model, at both ends: the top layer of a tip, and the bottom layer of a pillar that stands on the model. 0.8 mm fits a proper loop on a 0.4 nozzle; set it lower per process for smaller nozzles (about 0.4 for 0.2, 0.25 for 0.1). Can't be larger than the pillar diameter.
 
-* **Tip length** (1.0 mm, renamed from Taper length): Vertical length of the tip, which narrows from the pillar diameter to the tip diameter. 0 turns the taper off.
+* **Tip length** (1.0 mm, renamed from Taper length): Length of the tip, which narrows from the pillar diameter to the tip diameter. Measured along the tip, so a leaned tip (v2.5.0, see [Angled tips](#angled-tips)) is the same length as a vertical one. 0 turns the taper off.
 
 * **Vertical contact gap** (1 layer, **v2.2.0**, was 0 mm): Number of empty layers between the tip and the model above it. Whole numbers only. 0 means tips touch the model; 1 is what removed cleanly on test minis.
 
@@ -102,7 +102,11 @@ See [Island support](#island-support).
 
 * **Foot height** (1.0 mm): Height over which the bed foot narrows to the pillar diameter. 0 turns the flare off.
 
-* **Pillar bracing** (Zigzag): How nearby bed pillars are braced: Cross, Zigzag, Dynamic (Cross when 3 or more spans fit, otherwise Zigzag) or None. Pillars on the model are never braced.
+* **Foot brim** (off, **v2.3.0**): Adds a single-layer brim around every pillar foot on the bed. See [Foot brim](#foot-brim).
+
+* **Foot brim width** (3.0 mm, **v2.3.0**): How far the brim reaches past the edge of each foot.
+
+* **Pillar bracing** (Zigzag): How nearby pillars are braced: Cross, Zigzag, Dynamic (Cross when 3 or more spans fit, otherwise Zigzag) or None. From v2.4.0 pillars on the model are braced too; mini pillars never are. See [Bracing on the model](#bracing-on-the-model).
 
 * **Support/object xy distance** (0.3 mm, **v2.2.0**, was Custom support/object xy distance): Horizontal gap kept between the model and pillars, branches and braces. Pins only come closer than this at the very top of a contact and where a pillar or mini pillar lands on the model (see [Contact shape](#contact-shape)). Used both when routing (a member inside the gap is rejected) and when building each layer (pins are trimmed back from the model). 0.3 mm is the value the test minis were printed with.
 
@@ -110,7 +114,7 @@ See [Island support](#island-support).
 
 ### Mini pillars
 
-A support that runs from the model to the model is a mini pillar if it's no longer than the maximum mini pillar length. Otherwise it's a normal tapered pillar. Supports on the model are only tried when no route to the bed works. They're kept at least the contact spacing apart, seen from above.
+A support that runs from the model to the model is a mini pillar if it's no longer than the maximum mini pillar length. Otherwise it's a normal tapered pillar. Supports on the model are only tried when no route to the bed works. They're kept at least the contact spacing apart, seen from above, measured between their contacts, except for island contacts (see [Crowding rule](#crowding-rule)).
 
 * **Maximum mini pillar length** (4.0 mm, renamed from Short pillar length): Model-to-model supports this short or shorter print as a straight mini pillar with no taper or branches. 0 means they're always tapered pillars.
 
@@ -243,6 +247,167 @@ A spike pointing down, like a sword tip, gets one contact at its tip, then nothi
 
 The plugin doesn't fix this automatically. An automatic cross bar was tried and removed: detection fired on fingers, hair, horns and other thin details that didn't need it, and put bars in odd places. Add cross bars by hand in the model where a spike needs one.
 
+## Foot brim
+
+Added in v2.3.0.
+
+### Problem
+
+A pillar standing by itself can carry many branches (up to the maximum tips per pillar) on one 8 mm foot. All that leverage sits on a small patch of first layer, so it may pull off the bed during the print.
+
+Orca's own brim doesn't help. It's built around the model's first layer, before the plugin adds pins, so on a lifted mini it surrounds whatever small piece touches the bed and not the pillar feet. (This is what prints show; it hasn't been confirmed in Orca's code.)
+
+Bigger feet aren't the answer either. The flared foot is already one of the slowest parts of the supports to print, and a wider one would make that worse.
+
+### Rules
+
+1. **First layer only.** The brim is one layer: the first layer, at the first layer height. Nothing above it changes.
+2. **Around every bed foot.** Each pillar that stands on the bed gets a ring from the edge of its foot out to the foot brim width. The ring touches the foot with no gap, so the two print as one piece.
+3. **Merge close brims.** Brims are joined into one shape, and gaps between neighbouring brims narrower than the brim width are filled, so there are no thin slivers that print badly.
+4. **Keep clear of the model.** The brim keeps the support/object xy distance from the model's first layer, like pillars do.
+5. **May reach past the model's bounding box.** On a lifted mini the feet already fill that box, so a brim kept inside it would add nothing. From v2.3.1 no pins are clipped to the box (see [No bounding box clip](#no-bounding-box-clip)).
+6. **Not on the model.** Pillars and mini pillars standing on the model get no brim.
+7. **Off by default.** It's turned on per print when a pillar looks likely to come loose.
+
+### Settings
+
+* **Foot brim** (`foot_brim`, off): Turns the brim on.
+
+* **Foot brim width** (`foot_brim_width`, 3.0 mm, range 0.5 to 20): How far the brim reaches past the edge of each foot. In the Pillars group, under the foot settings.
+
+### Effects
+
+* **Lone pillar with many branches:** a 14 mm wide first layer instead of 8 mm, at the cost of one extra layer of plastic.
+
+* **Pillars close together:** one shared brim patch, which also ties them together on the bed.
+
+* **Print time:** a single layer adds little. If the brim holds well, smaller or shorter feet could save time later. That's a separate change after a test print.
+
+### Open questions
+
+* **Removal.** Confirmed by the user after printing with it (12-20): the brim comes off with the pillars, with no separate removal.
+
+* **Default width.** 3 mm is a starting point. Tune after a test print.
+
+* **Outside the bounding box.** Checked in Preview: the brim prints normally past the model's bounding box.
+
+## No bounding box clip
+
+Added in v2.3.1. Always on: there's no setting.
+
+### Problem
+
+Every pin used to be clipped to a box around the model, seen from above (its bounding box, inherited from the original plugin). A pillar near the edge of that box had part of its foot outside it, so that side of the foot was cut off flat. On a lifted mini this is common: the feet (8 mm across) are wider than the figure's edges. A cut foot holds less of the bed, which is the opposite of what the foot is for.
+
+### Change
+
+* **The clip is gone.** Pins are only trimmed back from the model (the support/object xy distance), never to the bounding box.
+* **Routing is unchanged.** Pillar positions are still chosen inside the box, and branches and braces run between points inside it. So in practice only feet, the foot brim, and the outer half of a pillar sitting right at the edge reach past it.
+* **Why it's safe:** the foot brim was the first time pins went outside the bounding box, and it looked normal in Preview.
+
+## Bracing on the model
+
+Added in v2.4.0. Always on: it follows the existing Pillar bracing setting, with no new setting.
+
+### Problem
+
+Bracing skips every pillar that stands on the model. On minis that's fine, since supports on the model are short. On large prints many contacts can't reach the bed past the model, so they stand on it, and those pillars can be tens of millimetres tall. With no braces they're a field of loose straight sticks that can wobble or snap partway through a multi-day print.
+
+### Rules
+
+1. **Pillars on the model are braced** like bed pillars, using the same mode (Cross, Zigzag, Dynamic). None still turns all bracing off.
+2. **Mini pillars are never braced.** They're at most the maximum mini pillar length (4 mm by default), which leaves no room for a brace.
+3. **Braces start above the landing.** On a bed pillar the lowest brace starts at the top of the foot (foot height). On a pillar on the model it starts at the top of the landing taper (1.5 mm), where the pillar reaches full diameter. With two pillars, the higher of the two starts wins.
+4. **Model and bed pillars can brace to each other.** A pillar on the coat can tie into a bed pillar next to it.
+5. **Same limits as today.** Two pillars are braced only if they're at most the maximum branch length apart and there's room for at least one span between the lowest start and the lower of the two tip bottoms. Braces that would hit the model (inside the xy distance) are skipped.
+
+### Effects
+
+* Large models: tall pillars on the model get the same lattice as bed pillars.
+* Minis: braces appear only where two pillars on the model, both taller than the maximum mini pillar length, stand within the maximum branch length of each other, or next to a bed pillar. That's rare at the defaults, but some mini slices will change.
+* Bed-only setups (On build plate only on) are unchanged, since there are no pillars on the model.
+
+### Open questions
+
+* **Only the nearest neighbour is tried.** Covered by [Next-neighbour bracing](#next-neighbour-bracing).
+
+* **Pillar diameter for large prints.** Bracing helps, but a 1.2 mm pillar 50 mm tall is still thin. Large prints probably want a bigger pillar diameter; whether that needs anything beyond a different saved setting is left for after a test print.
+
+## Next-neighbour bracing
+
+Planned for v2.4.1. Always on, with no new setting.
+
+### Problem
+
+Each pillar tries to brace to one pillar only: the nearest earlier one within the maximum branch length. If every brace to that pillar would hit the model, the pillar gets no braces, even when a farther pillar has a clear path. Around a large body the nearest pillar is often on the other side of the model, so many pillars stay bare. On the canopy test one of three pillars stays unbraced this way.
+
+### Rules
+
+1. **Try neighbours nearest first.** Same candidates as today: earlier pillars within the maximum branch length, at least one pillar diameter away, not mini pillars.
+2. **Stop at the first neighbour that gets a brace.** A neighbour counts once at least one of its brace spans is clear of the model. One braced neighbour per pillar, as today, so the lattice doesn't get denser.
+3. **Skip neighbours with no room.** A neighbour where not even one span fits between the brace start and the tips (count < 1) is skipped, as today, and the next one is tried.
+4. **Everything else unchanged:** brace mode, where braces start, and the xy distance check.
+
+### Effects
+
+* Large models: pillars whose nearest neighbour is blocked by the model now brace to the next clear one.
+* Minis and bed pillars: same rule, so a bed pillar whose nearest brace hit the model now gets one to a farther pillar. Expect a few more braces on some minis; contact counts don't change.
+* Slightly more routing work: each blocked neighbour costs one more clear check per span.
+
+### Open questions
+
+* **Longer spans.** Braces always run at 45°, so a farther neighbour means fewer, longer spans: at the 10 mm maximum branch length, one span per 10 mm of height. That's fine for stiffness but leaves short pillars unbraced (rule 3). Revisit if test prints show it.
+* **More than one neighbour.** Tall pillars on large models might want braces in two directions, not one. Left for after a test print on a large model.
+
+## Angled tips
+
+Added in v2.5.0. Always on, with no new setting.
+
+### Problem
+
+Every tip runs straight down from its contact for the full tip length before it can join a pillar or turn into a branch. If the model comes within the xy distance of that vertical line anywhere along the tip, or just below it where the branch starts, every route fails and the contact is dropped. A typical case is an island with a bump on the model just beside the spot below it: there's room for a support, but not straight down. An island whose contact is dropped prints in mid-air.
+
+### Rules
+
+1. **Only when a contact fails.** Routing tries everything it does today first (straight pillar, branch to a pillar, branch to the bed, standing on the model). Contacts that route today come out exactly the same.
+2. **Lean angles up to the branch angle.** The tip leans 15°, 30° or 45° from vertical. 45° is the steepest a branch runs, so a tip never leans more than a branch. Smallest angle first, so tips stay as close to vertical as possible; each angle is tried in 12 directions (every 30°). The first lean that routes is kept.
+3. **Same tip, tilted.** The tip is the tip length long, measured along its slant, and keeps its taper: exactly the tip diameter at the contact, widening to the pillar diameter at its base. The vertical contact gap and the contact height rules (only the top of a contact may come closer than the xy distance) are unchanged.
+4. **Routed from the base of the tip.** From the base, routing runs as it does for any contact, without a second tip: a straight pillar to the bed or the model, a branch to a pillar, or a branch to the bed. Never a mini pillar: mini pillars are a separate kind of support, and a leaned tip widens to the pillar diameter, so it always sits on a full-size pillar or branch. A pillar from a tip's base to the model is a normal pillar on the model, with its landing taper, however short. If that pillar is shorter than the landing taper, it widens as far as it can and stops there, and the tip above only widens to match: it tapers out from the contact to whatever width the pillar reached, then the pillar tapers back in to the tip diameter on the model. Getting only partway to the pillar diameter is fine; nothing overhangs. (A single vertical pillar on the model already does this when its tip and landing tapers overlap.) The usual limits apply (maximum branch length, maximum tips per pillar, on build plate only, the crowding rule for supports on the model).
+5. **The tip must be clear.** The tilted tip has to stay out of the xy distance from the model along its whole length, like a branch, apart from its very top.
+6. **Island contacts too.** Contacts under islands lean the same way.
+
+The joint between a leaned tip and what's below it is the same kind of bend as today's joint between a vertical tip and a branch, with the angles swapped.
+
+### Effects
+
+* Contacts dropped today because the model crowds the space right under them now route. A rough version of these rules, run on a mini at 0.04 mm layers with a 1 mm tip, cut dropped contacts by about three quarters, including an unsupported island.
+* For comparison on the same mini: retrying with shorter tips, or letting the tip only follow the branch's angle, rescued about a quarter.
+* Slicing does more work only for contacts that would fail today: up to 36 extra tries each.
+
+## Crowding rule
+
+Added in v2.5.0. Always on, with no new setting.
+
+### Problem
+
+A support standing on the model is rejected if another support standing on the model is within the contact spacing (3 mm), seen from above. That crowding rule keeps narrow gaps from filling up with supports. Two problems:
+
+* **It's measured where the support stands, not where it holds.** The distance is taken from the spot where the pillar meets the model. A leaned tip moves that spot up to the tip length sideways, so a contact that's crowded can lean just far enough to pass the check. The same contact then ends up as a leaned tip on a short stub instead of being rejected.
+* **It overrides islands.** It applies to island contacts too, so an island can lose its only contact because of supports 2–3 mm away that aren't physically close to it. That contradicts the island rule that every island gets a contact.
+
+### Rules
+
+1. **Measured between contacts.** The distance is taken between the contact being routed and the contacts of supports already standing on the model, seen from above, wherever their pillars meet the model. Leaning, branching or anything else about the route can't change whether a contact is crowded.
+2. **Island contacts skip the crowding rule.** That covers both kinds: the contact at an island's lowest point, and the denser contacts under its bottom (island support).
+3. **They still count for others.** A support on the model under an island contact still makes later overhang contacts near it crowded.
+4. **Everything else is unchanged:** the xy distance, the mini pillar length, and the order of routes (bed first, the model last).
+
+### Effects
+
+* A crowded overhang contact is rejected however it might route; it can no longer lean around the rule.
+* Islands that only have room for a support on the model keep a straight mini pillar or pillar instead of being dropped or leaning around the rule.
+* Slightly more supports on the model near islands; slightly fewer elsewhere, where leaning used to dodge the rule.
+
 ## Implementation checklist
 
 * Rename the plugin in the script header to "Resin Style Supports" so it can be installed next to the original. Bump the version.
@@ -277,6 +442,20 @@ Test models (all in the harness), plus a flared underside from the Background te
 * Every existing model with no islands keeps the same contacts.
 
 * Vertical contact gap (v2.2.0): with 0, 1 and 2 layers, at 0.04 and 0.2 mm layers, each tip stops exactly that many whole layers below its contact. Fractional and out-of-range gaps are rejected. The model results above use xy distance 0.35 mm and gap 0 so they stay comparable with earlier versions; at the v2.2.0 defaults (0.3 mm, 1 layer, on build plate only) every model still routes, with the same counts or within one or two contacts.
+
+* Short pillar under a leaned tip (v2.5.0): tucked shelf model, an island at Z 5 beside a post up to Z 4.8, over a shelf at Z 3, build plate only off. The island gets a 45° leaned tip on a pillar shorter than its landing taper (1.29 mm at 0.04 mm layers, 1.13 mm at 0.2). The tip is never wider than the pillar's top layer (1.12 vs 1.13 mm, 0.95 vs 1.07 mm); without the limit it was 1.17 mm on the 1.13 mm pillar. On a real mini, a leaned tip on a 0.75 mm pillar now widens to 0.78 mm instead of 1.2 mm.
+
+* Crowding rule (v2.5.0): crowded pair model, a wide slab under an island at Z 4 and, 2 mm away, either a second island or a ledge at Z 3, build plate only off, at 0.04 and 0.2 mm. The second island routes as a straight mini pillar (without the island exemption it's dropped). The ledge's contacts within the contact spacing of the first support are dropped, and none of them leans around the rule. Existing models unchanged. On a real mini at 0.04 mm, dropped contacts went 10 → 5 of 72; an island that used to lean onto a stub because of the crowding rule now gets a straight mini pillar.
+
+* Angled tips (v2.5.0): tucked island model, an island starting in mid-air at Z 5 beside a thin post that comes within 0.14 mm of the line straight below it, at 0.04 and 0.2 mm. Without leaning its contact is dropped; with leaning it routes with a leaned tip. Every leaned tip leans at most 45°, is exactly the tip length long, has a top layer no wider than the tip diameter, and keeps the xy distance below its contact height. Tip length 0 never leans. Existing models at 0.04 mm: the contacts they used to drop now route with leaned tips (flared 1, arm over skirt 3, wall ledge 3), so routed counts go 33 → 34, 9 → 12 and 8 → 11 with nothing dropped; 0.08 and 0.2 mm are unchanged. On a real mini at 0.04 mm (1 mm tip, build plate only off), dropped contacts went 18 → 2 of 69 at threshold 30 and 22 → 5 of 75 at threshold 35, with 16–17 leaned tips.
+
+* Next-neighbour bracing (v2.4.1, planned): on canopy, all three pillars get braced. On every existing model, contact counts are unchanged and no brace comes within the xy distance; record how many braces each model gains.
+
+* Bracing on the model (v2.4.0): canopy model (a flat plate 18 mm above a wide square base, so nothing reaches the bed), On build plate only off, at 0.08 and 0.2 mm. Every pillar stands on the model (3 pillars, 17–18 contacts, none dropped), and two of them get braced to each other; braces start at Z 3.5, the top of the landing; no mini pillar is braced; no brace comes within the xy distance; Pillar bracing None adds none. The third pillar stays unbraced because the brace to its nearest neighbour would cross the column (see Open questions). Existing models: contact counts unchanged, and with build plate only off none of them get braces on pillars on the model.
+
+* No bounding box clip (v2.3.1): on lifted hem and flared at 0.04 mm, every bed foot's first layer is a full circle apart from the gap to the model. 40 of 65 feet on lifted hem and 7 of 14 on flared reach past the bounding box and were cut before. First layer without brim: lifted hem 256 → 404 mm², flared 345 → 448 mm². Contact counts are unchanged.
+
+* Foot brim (v2.3.0): on lifted hem and flared at 0.04 mm, the brim changes only the first layer, every bed foot sits inside it, and it keeps the xy distance from the model. First layer with brim: lifted hem 658 mm², flared 767 mm². Defaults: off, 3 mm.
 
 For each model, check how many contacts are sampled and routed, and that changing the layer height (0.04, 0.08, 0.2 mm) barely changes the contact count.
 

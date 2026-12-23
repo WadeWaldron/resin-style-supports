@@ -6,7 +6,7 @@
 # name = "Resin Style Supports"
 # description = "Resin-style point supports for FDM overhangs in OrcaSlicer 2.5.3, based on Resin Supports by Gartov. USE: In Process settings, add Resin Style Supports under Slicing Pipeline Plugin (not G-code post-processing). Turn native Enable support off. Slice and check Preview under model wall line types, not Support: pins use the model's filament and extrusion settings. CONFIGURE: Plugins > Config > Resin Style Supports for global settings, or Process > Plugin Configuration > Configure for a process override. Hover over a setting for its range and default. All support settings, including threshold angle, support/object xy distance and on build plate only, are set here, not in OrcaSlicer. Click Save settings, then re-slice. SEPARATE PART EXPORT: when enabled, writes the model and pins as two parts to a new .3mf at an absolute path instead of adding pins to the slice. Requires one object, one model part, one instance, and a non-belt printer without raft or support modifiers."
 # author = "Wade Waldron, based on Resin Supports by Gartov"
-# version = "2.2.0"
+# version = "2.5.0"
 # type = "slicing-pipeline"
 # ///
 """Resin Style Supports for OrcaSlicer 2.5.3.
@@ -58,6 +58,7 @@ _NUMBERS = {
     "pillar_diameter": (1.2, 0.2, 10),
     "foot_diameter": (8.0, 0, 30),
     "foot_height": (1.0, 0, 10),
+    "foot_brim_width": (3.0, 0.5, 20),
     "max_branch_length": (10.0, 0, 100),
     "max_tips_per_pillar": (8, 1, 50),
     "vertical_contact_gap_layers": (1, 0, 10),
@@ -65,6 +66,7 @@ _NUMBERS = {
 }
 _FLAGS = {
     "on_build_plate_only": True,
+    "foot_brim": False,
     "export_separate_parts": False,
 }
 _WHOLE_NUMBERS = ("max_tips_per_pillar", "vertical_contact_gap_layers")
@@ -74,6 +76,7 @@ _DEFAULTS["pillar_bracing"] = "zigzag"
 _DEFAULTS["separate_part_3mf_path"] = ""
 
 _LANDING_MM = 1.5  # pillars on the model: taper from tip to pillar diameter over this height
+_LEAN_DEGREES = (15, 30, 45)  # leaned tips, from vertical; 45° is the steepest a branch runs
 _MIN_PATCH_AREA = 1e-3  # mm²: smaller overhang patches (that aren't islands) are slicing noise
 _COVERAGE_PART = 0.25  # uncovered parts smaller than (this × spacing)² are ignored
 
@@ -83,12 +86,14 @@ _HELP = {
     'island_support_height': 'How far above the lowest point of an island (a piece that starts in mid-air, like a boot or the hem of a lifted figure) its underside gets dense support, whatever the angle. Zero turns island support off.',
     'island_contact_spacing': 'Distance between contacts under an island, within the island support height. Measured from above.',
     'tip_diameter': 'Diameter where a tapered pin touches the model: the top layer of a tip and the bottom layer of a pillar standing on the model. Must not exceed the pillar diameter. Too narrow for the extrusion width and it may not print.',
-    'tip_length': 'Vertical length of the tip, which narrows from the pillar diameter to the tip diameter. Zero turns the taper off.',
+    'tip_length': 'Length of the tip, which narrows from the pillar diameter to the tip diameter. Tips are vertical, but lean up to 45° when a contact has no room straight below it. Zero turns the taper off.',
     'max_mini_pillar_length': 'Supports from the model to the model this short or shorter print as a straight mini pillar with no taper or branches. Zero means they are always tapered pillars.',
     'mini_pillar_diameter': 'Diameter of mini pillars. Around two extrusion widths prints reliably and is easy to clip.',
     'pillar_diameter': 'Diameter of pillars, branches and braces. Keep this at least as large as the tip diameter.',
     'foot_diameter': 'Diameter of the flared foot on pillars that stand on the bed. At or below the pillar diameter there is no flare.',
     'foot_height': 'Height over which the bed foot narrows to the pillar diameter. Zero turns the flare off.',
+    'foot_brim': 'Adds a single-layer brim on the first layer around every pillar foot on the bed, to help lone pillars stay down. Brims close together merge. Pillars on the model get none.',
+    'foot_brim_width': 'How far the foot brim reaches past the edge of each foot. Only used when Foot brim is on.',
     'max_branch_length': 'Longest angled branch from a contact to a pillar, and the farthest apart two pillars can be and still get braced. Zero means vertical pillars only, with no bracing.',
     'max_tips_per_pillar': 'Most contacts one pillar can carry, counting its own. Whole numbers only.',
     'threshold_angle': 'Overhangs steeper than this, measured from vertical, get contacts. Same meaning as OrcaSlicer\'s Threshold angle, but set only here.',
@@ -129,6 +134,8 @@ def _config_html():
                 ('Pillars', (('pillar_diameter', 'Pillar diameter', 'mm'),
                              ('foot_diameter', 'Foot diameter', 'mm'),
                              ('foot_height', 'Foot height', 'mm'),
+                             ('foot_brim', 'Foot brim', None),
+                             ('foot_brim_width', 'Foot brim width', 'mm'),
                              (None, _BRACING_ROW, 'html'),
                              ('xy_distance', 'Support/object xy distance', 'mm'),
                              ('on_build_plate_only', 'On build plate only', None))),
@@ -179,12 +186,14 @@ It comes with no warranty.</p>
 <script>const defaults=''' + json.dumps(_DEFAULTS) + ''';
 const form=document.querySelector('form'), statusText=document.querySelector('output'), api=window.orca;
 const exportParts=form.elements.namedItem('export_separate_parts'), exportPath=form.elements.namedItem('separate_part_3mf_path');
+const footBrim=form.elements.namedItem('foot_brim'), footBrimWidth=form.elements.namedItem('foot_brim_width');
 let pending=null, saveTimeout=null, readOnly=true;
 function show(values){for(const [key,fallback] of Object.entries(defaults)){
     const field=form.elements.namedItem(key), value=values[key] ?? fallback;
     if(field.type==='checkbox')field.checked=value;else field.value=value;
 }}
-function syncConditionalFields(){exportPath.disabled=readOnly || !exportParts.checked;exportPath.required=exportParts.checked;}
+function syncConditionalFields(){exportPath.disabled=readOnly || !exportParts.checked;exportPath.required=exportParts.checked;
+    footBrimWidth.disabled=readOnly || !footBrim.checked;}
 function lock(locked){for(const field of form.querySelectorAll('input,select,button'))field.disabled=locked;syncConditionalFields();}
 lock(true);
 api.onConfig(config=>{const values={...defaults,...config}, context=api.getContext();
@@ -371,7 +380,7 @@ def _regions(patches, cancelled):
 
 
 def _sample(layers, settings, threshold, cancelled):
-    """Contacts as (layer index, (x, y)).
+    """Contacts as (layer index, (x, y)), plus the steep island contacts and all island contacts.
 
     1. Group overhang patches into regions across layers.
     2. Islands that start in mid-air always get a contact at their lowest point.
@@ -405,9 +414,12 @@ def _sample(layers, settings, threshold, cancelled):
         contacts.append((index, xy))
         return True
 
+    islands = set()  # island contacts: island starts and island support
     starts = [patch for region in regions for patch in region if patch.island]
     for patch in starts:
-        add(patch.index, _inside_point(patch.shape), tip)
+        xy = _inside_point(patch.shape)
+        if add(patch.index, xy, tip):
+            islands.add((patch.index, xy))
 
     for region in regions:
         _check(cancelled)
@@ -458,7 +470,8 @@ def _sample(layers, settings, threshold, cancelled):
     steep = set()
     if settings['island_support_height'] > 0:
         _island_contacts(layers, patches, contacts, add, steep, settings, threshold, cancelled)
-    return contacts, steep
+    islands |= steep
+    return contacts, steep, islands
 
 
 @dataclass
@@ -596,9 +609,11 @@ class _Member:
     land: float = 0.0  # height above bottom that tapers onto the model (pillar on the model)
     thin: float = 0.0  # radius of a mini pillar; 0 = normal pillar
     touch: float = -1.0  # height at the top of a contact that may reach the model; < 0 = from the threshold
+    slant: bool = False  # leaned tip: straight from start to end over its whole height, tapering along it
+    wide: float = 0.0  # widest radius allowed (a leaned tip on a pillar too short to reach full width); 0 = no limit
 
     def center(self, z):
-        run = self.top - self.neck - self.bottom
+        run = self.top - self.bottom if self.slant else self.top - self.neck - self.bottom
         fraction = min(1.0, max(0.0, (z - self.bottom) / run)) if run > 0 else 1.0
         return tuple(start + (end - start) * fraction for start, end in zip(self.start, self.end))
 
@@ -606,6 +621,7 @@ class _Member:
 @dataclass
 class _Pillar:
     member: _Member
+    contact: tuple = None  # the contact it holds, for the crowding rule
     tips: int = 1
 
 
@@ -686,10 +702,18 @@ class _Routes:
                       for index in self.cells.get((col + dx, row + dy), ()))
         return sorted(item for item in candidates if item[0] <= span)
 
-    def attach(self, layer_index, xy, plate_only, touch=-1.0):
+    def attach(self, layer_index, xy, plate_only, touch=-1.0, top=None, neck=None, contact=True,
+               holds=None, island=False):
+        """Route a contact at xy, or (with top, neck 0 and contact off) the base of a leaned tip.
+
+        `holds` is the contact being held (xy itself unless routing from a leaned tip's base).
+        """
         cfg = self.settings
-        top = self.layers[max(0, layer_index - cfg['vertical_contact_gap_layers'])].bottom
-        neck = cfg['tip_length']
+        holds = holds or xy
+        if top is None:
+            top = self.layers[max(0, layer_index - cfg['vertical_contact_gap_layers'])].bottom
+        if neck is None:
+            neck = cfg['tip_length']
         for distance, index in self.neighbours(xy):
             trunk = self.pillars[index]
             if trunk.member.thin:
@@ -699,7 +723,7 @@ class _Routes:
             join = min(top - neck - distance, trunk.member.top - trunk.member.neck)
             if join <= trunk.member.bottom or math.hypot(distance, top - neck - join) > cfg['max_branch_length']:
                 continue
-            branch = _Member(trunk.member.start, xy, join, top, neck, touch=touch)
+            branch = _Member(trunk.member.start, xy, join, top, neck, contact=contact, touch=touch)
             if self.clear(branch):
                 trunk.tips += 1
                 self.members.append(branch)
@@ -713,12 +737,13 @@ class _Routes:
                 bottom = self.layers[index].top
                 break
         on_bed = bottom == self.ground
-        shaft = _Member(xy, xy, bottom, top, neck, foot=on_bed, land=0.0 if on_bed else _LANDING_MM, touch=touch)
+        shaft = _Member(xy, xy, bottom, top, neck, contact=contact, foot=on_bed,
+                        land=0.0 if on_bed else _LANDING_MM, touch=touch)
         short = cfg['max_mini_pillar_length']
-        if not on_bed and short and top - bottom <= short:
-            shaft.thin = cfg['mini_pillar_diameter'] / 2
+        if contact and not on_bed and short and top - bottom <= short:
+            shaft.thin = cfg['mini_pillar_diameter'] / 2  # never under a leaned tip: that's a normal pillar
         if shaft.foot and self.clear(shaft):
-            self.add_pillar(shaft)
+            self.add_pillar(shaft, holds)
             return True
 
         # Prefer an angled branch down to the bed; land on the model only as a last resort.
@@ -735,23 +760,70 @@ class _Routes:
                 if not shapely.intersects_xy(self.envelope, *root):
                     continue
                 base = _Member(root, root, self.ground, join, contact=False, foot=True)
-                branch = _Member(root, xy, join, top, neck, touch=touch)
+                branch = _Member(root, xy, join, top, neck, contact=contact, touch=touch)
                 if self.clear(branch) and self.clear(base):
-                    self.add_pillar(base)
+                    self.add_pillar(base, holds)
                     self.members.append(branch)
                     return True
 
         if not shaft.foot and not plate_only:
-            # keep supports on the model a contact spacing apart, seen from above, so tight gaps don't fill solid
-            crowded = any(math.dist(xy, other.member.start) < cfg['contact_spacing']
-                          for other in self.pillars if other.member.land)
+            # keep supports on the model a contact spacing apart, seen from above, so tight gaps don't fill solid;
+            # measured between contacts, so leaning can't dodge it, and islands always get their contact
+            crowded = not island and any(math.dist(holds, other.contact) < cfg['contact_spacing']
+                                         for other in self.pillars if other.member.land)
             if not crowded and self.clear(shaft):
-                self.add_pillar(shaft)
+                self.add_pillar(shaft, holds)
                 return True
         return False
 
-    def route(self, index, xy, plate_only, touch=-1.0):
-        if self.attach(index, xy, plate_only, touch):
+    def lean(self, index, xy, plate_only, touch=-1.0, island=False):
+        """Last resort for a contact that can't route: tilt the tip, then route from its base.
+
+        Smallest lean first, 12 directions each. The tip keeps its length (along the slant) and taper.
+        """
+        cfg = self.settings
+        length = cfg['tip_length']
+        if length <= 0:
+            return False
+        top = self.layers[max(0, index - cfg['vertical_contact_gap_layers'])].bottom
+        for degrees in _LEAN_DEGREES:
+            rise = length * math.cos(math.radians(degrees))
+            run = length * math.sin(math.radians(degrees))
+            bottom = top - rise
+            if bottom <= self.ground:
+                continue
+            below = bisect_right(self.tops, bottom + 1e-9)  # layers wholly below the tip's base
+            for direction in range(12):
+                _check(self.cancelled)
+                angle = math.tau * direction / 12
+                base = (xy[0] + run * math.cos(angle), xy[1] + run * math.sin(angle))
+                tip = _Member(base, xy, bottom, top, rise, touch=touch, slant=True)
+                if self.clear(tip) and self.attach(below, base, plate_only, top=bottom, neck=0.0, contact=False,
+                                                   holds=xy, island=island):
+                    tip.wide = self.top_radius(self.members[-1])
+                    self.members.append(tip)
+                    return True
+        return False
+
+    def top_radius(self, member):
+        """Radius of a pillar's top layer, or 0 if it reaches the full pillar diameter.
+
+        A pillar on the model shorter than its landing taper never gets to full width; a leaned tip
+        sitting on it only widens to match.
+        """
+        if not member.land or member.thin:
+            return 0.0
+        indices = self.indices(member)
+        if not indices:
+            return 0.0
+        shaft = self.settings['pillar_diameter'] / 2
+        tip = self.settings['tip_diameter'] / 2
+        rise = max(0.0, self.layers[indices[-1]].bottom - member.bottom)
+        return 0.0 if rise >= member.land else min(shaft, tip + (shaft - tip) * rise / member.land)
+
+    def route(self, index, xy, plate_only, touch=-1.0, island=False):
+        if (self.attach(index, xy, plate_only, touch, island=island)
+                or self.lean(index, xy, plate_only, touch, island=island)):
             self.accepted += 1
             return True
         self.rejected += 1
@@ -760,9 +832,9 @@ class _Routes:
             self.lowest_missed_z = height
         return False
 
-    def add_pillar(self, shaft):
+    def add_pillar(self, shaft, contact=None):
         self.cells[self.cell(shaft.start)].append(len(self.pillars))
-        self.pillars.append(_Pillar(shaft))
+        self.pillars.append(_Pillar(shaft, contact or shaft.start))
         self.members.append(shaft)
 
     def brace(self):
@@ -770,18 +842,22 @@ class _Routes:
         mode = cfg['pillar_bracing']
         if mode == 'none':
             return
+        def base(member):
+            # braces start where the pillar reaches full diameter: above the bed foot or the landing taper
+            return member.bottom + (member.land if member.land else cfg['foot_height'])
+
         for index, pillar in enumerate(self.pillars):
             _check(self.cancelled)
             first = pillar.member
-            if first.land:
-                continue  # no bracing on model-anchored pillars
+            if first.thin:
+                continue  # mini pillars are too short to brace
             for distance, other in self.neighbours(first.start):
                 if other >= index or distance < cfg['pillar_diameter']:
                     continue
                 second = self.pillars[other].member
-                if second.land:
+                if second.thin:
                     continue
-                low = max(first.bottom, second.bottom) + cfg['foot_height']
+                low = max(base(first), base(second))
                 high = min(first.top, second.top) - cfg['tip_length']
                 count = math.floor((high - low) / distance)
                 if count < 1:
@@ -843,6 +919,8 @@ class _Routes:
                     below = member.top - min(layer_top, member.top)
                     if below < member.neck:
                         radius = min(radius, tip + (shaft - tip) * below / member.neck)
+                if member.wide:
+                    radius = min(radius, member.wide)
                 if member.land and z < member.bottom + member.land:
                     # taper onto the model, measured at the layer's bottom so the first layer is the tip diameter
                     radius = min(radius, tip + (shaft - tip) * max(0.0, layer_bottom - member.bottom) / member.land)
@@ -853,30 +931,49 @@ class _Routes:
                     tips.append(Point(member.center(z)).buffer(radius, quad_segs=8))
                     continue
                 discs.append(Point(member.center(z)).buffer(radius, quad_segs=8))
-            added = shapely.union_all(discs).intersection(self.envelope).difference(self.keepout(index))
+            added = shapely.union_all(discs).difference(self.keepout(index))
             if tips:
                 solid = self.layers[index].solid
-                tip_shape = shapely.union_all(tips).intersection(self.envelope)
+                tip_shape = shapely.union_all(tips)
                 if not solid.is_empty:
                     tip_shape = tip_shape.difference(solid)
                 added = shapely.union_all([added, tip_shape])
             if landings:
-                added = shapely.union_all([added, *landings]).intersection(self.envelope)
+                added = shapely.union_all([added, *landings])
             if not added.is_empty:
                 result[index] = added
+        brim = self.foot_brim()
+        if brim is not None:
+            result[0] = shapely.union_all([result[0], brim]) if 0 in result else brim
         return result
+
+    def foot_brim(self):
+        """Single-layer brim on the first layer around every pillar foot on the bed, or None."""
+        cfg = self.settings
+        if not cfg['foot_brim'] or self.envelope is None:
+            return None
+        feet = [member for member in self.members if member.foot and member.bottom <= self.ground + 1e-9]
+        if not feet:
+            return None
+        radius = max(cfg['pillar_diameter'], cfg['foot_diameter']) / 2 + cfg['foot_brim_width']
+        rings = shapely.union_all([Point(member.center(self.zs[0])).buffer(radius, quad_segs=16) for member in feet])
+        # fill gaps between neighbouring brims narrower than the brim width, so no thin slivers print
+        gap = cfg['foot_brim_width'] / 2
+        rings = rings.buffer(gap, quad_segs=16).buffer(-gap, quad_segs=16)
+        brim = rings.difference(self.keepout(0))
+        return None if brim.is_empty else brim
 
 
 def _plan(layers, settings, threshold, plate_only, cancelled):
     """Route every contact, highest first, then brace."""
     settings = dict(settings, overhang_tangent=_overhang_tangent(threshold))
     routes = _Routes(layers, settings, cancelled)
-    contacts, steep = _sample(layers, settings, threshold, cancelled)
+    contacts, steep, islands = _sample(layers, settings, threshold, cancelled)
     for index, xy in sorted(contacts, key=lambda item: -item[0]):
         _check(cancelled)
         # island contacts often sit on steep slopes: the whole tip may come up to the model there
         touch = settings['tip_length'] if (index, xy) in steep else -1.0
-        routes.route(index, xy, plate_only, touch)
+        routes.route(index, xy, plate_only, touch, island=(index, xy) in islands)
     routes.brace()
     return routes
 

@@ -12,7 +12,8 @@ Based on [Resin Supports](https://github.com/danigt91/Gartov.OrcaSlicer.Plugin.R
 * **Island support.** Parts that start in mid-air, like the boots and cloak hem of a lifted figure, get denser contacts along their bottom edge so they don't rock or break off mid-print.
 * **Mini pillars.** Short model-to-model supports print as small straight columns that are easy to clip.
 * **Tapered tips** that touch the model at exactly the tip diameter, with an optional vertical gap for easier removal.
-* **Bracing** between nearby pillars, and flared feet on the bed.
+* **Angled tips.** When there's no room straight below a contact, the tip leans up to 45° to get around the model instead of being dropped.
+* **Bracing** between nearby pillars, including pillars standing on the model, and flared feet on the bed.
 
 ## Requirements
 
@@ -47,7 +48,7 @@ Open **Plugins → Config → Resin Style Supports** for global settings, or **P
 * **Minimum overhang area** (1 mm²): Smaller overhangs get no contacts. 0 turns this off.
 * **Threshold angle** (30°): Overhangs steeper than this, measured from vertical, get contacts.
 * **Tip diameter** (0.8 mm): Where the tip touches the model. 0.8 suits a 0.4 nozzle; try about 0.4 for a 0.2 nozzle and 0.25 for a 0.1. A tip narrower than one extrusion width may not print.
-* **Tip length** (1 mm): Height over which the tip narrows from the pillar diameter to the tip diameter.
+* **Tip length** (1 mm): Length over which the tip narrows from the pillar diameter to the tip diameter. Tips are vertical, but lean up to 45° when a contact has no room straight below it.
 * **Vertical contact gap** (1 layer): Empty layers between a tip and the model. 1 snaps off cleanly; 0 holds more firmly.
 
 ### Islands
@@ -58,8 +59,10 @@ Open **Plugins → Config → Resin Style Supports** for global settings, or **P
 ### Pillars
 
 * **Pillar diameter** (1.2 mm): Diameter of pillars, branches and braces.
-* **Foot diameter** (8 mm) and **Foot height** (1 mm): The flared foot where a pillar meets the bed.
-* **Pillar bracing** (Zigzag): Cross, Zigzag, Dynamic or None.
+* **Foot diameter** (8 mm) and **Foot height** (1 mm): The flared foot where a pillar meets the bed. Feet are always printed whole, even where they reach past the model's outline seen from above.
+
+* **Foot brim** (off) and **Foot brim width** (3 mm): A single-layer brim on the first layer around every pillar foot on the bed, so lone pillars carrying many branches stay down. Brims close together merge.
+* **Pillar bracing** (Zigzag): Cross, Zigzag, Dynamic or None. Applies to pillars on the bed and on the model; mini pillars are never braced.
 * **Support/object xy distance** (0.3 mm): Sideways gap between the model and pillars, branches and braces.
 * **On build plate only** (on): All supports stand on the bed. Turn it off to let supports stand on the model, including mini pillars, when no route to the bed works.
 
