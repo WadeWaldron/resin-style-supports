@@ -6,7 +6,7 @@
 # name = "Resin Style Supports"
 # description = "Resin-style point supports for FDM overhangs in OrcaSlicer 2.5.3, based on Resin Supports by Gartov. USE: In Process settings, add Resin Style Supports under Slicing Pipeline Plugin (not G-code post-processing). Turn native Enable support off. Slice and check Preview under model wall line types, not Support: pins use the model's filament and extrusion settings. CONFIGURE: Plugins > Config > Resin Style Supports for global settings, or Process > Plugin Configuration > Configure for a process override. Hover over a setting for its range and default. All support settings, including threshold angle, support/object xy distance and on build plate only, are set here, not in OrcaSlicer. Click Save settings, then re-slice. SEPARATE PART EXPORT: when enabled, writes the model and pins as two parts to a new .3mf at an absolute path instead of adding pins to the slice. Requires one object, one model part, one instance, and a non-belt printer without raft or support modifiers."
 # author = "Wade Waldron, based on Resin Supports by Gartov"
-# version = "2.5.0"
+# version = "2.6.0"
 # type = "slicing-pipeline"
 # ///
 """Resin Style Supports for OrcaSlicer 2.5.3.
@@ -63,10 +63,13 @@ _NUMBERS = {
     "max_tips_per_pillar": (8, 1, 50),
     "vertical_contact_gap_layers": (1, 0, 10),
     "xy_distance": (0.3, 0, 5),
+    "side_contact_ratio": (3.0, 0.5, 50),
+    "side_contact_min_height": (3.0, 0.5, 100),
 }
 _FLAGS = {
     "on_build_plate_only": True,
     "foot_brim": False,
+    "side_contacts": False,
     "export_separate_parts": False,
 }
 _WHOLE_NUMBERS = ("max_tips_per_pillar", "vertical_contact_gap_layers")
@@ -79,6 +82,11 @@ _LANDING_MM = 1.5  # pillars on the model: taper from tip to pillar diameter ove
 _LEAN_DEGREES = (15, 30, 45)  # leaned tips, from vertical; 45° is the steepest a branch runs
 _MIN_PATCH_AREA = 1e-3  # mm²: smaller overhang patches (that aren't islands) are slicing noise
 _COVERAGE_PART = 0.25  # uncovered parts smaller than (this × spacing)² are ignored
+_SIDE_LEAN_DEGREES = 45  # side contacts: the tip leans this far from vertical, away from the wall
+_SIDE_TURNS = (0, 30, -30, 60, -60)  # side contacts: lean directions tried, in degrees from the wall's outward normal
+_SIDE_CANDIDATES = 6  # side contacts: wall points tried on each side of the narrow direction
+_MIN_BASE_MM = 0.5  # side contacts: holds narrower than this, seen from above, count as this wide
+_MIN_PART_AREA = 0.01  # mm²: smaller pieces of a layer are slicing noise for side contacts
 
 _HELP = {
     'contact_spacing': 'Target 3D distance between contacts, whatever the layer height or nozzle. Every part of an overhang ends up within about this distance of a contact.',
@@ -100,6 +108,9 @@ _HELP = {
     'vertical_contact_gap_layers': 'Number of empty layers between the tip and the model above it. Zero means tips touch the model. One layer snaps off cleanly on minis.',
     'xy_distance': 'Horizontal gap kept between the model and pillars, branches and braces. Tips and mini pillars only have to stay out of the model itself.',
     'on_build_plate_only': 'On: all supports stand on the bed, with nothing standing on the model (no mini pillars). Off: supports may also stand on the model when no route to the bed works.',
+    'side_contacts': 'Adds tips against the sides of tall, thin parts (a staff, a cape edge) that stand too tall over what holds them, seen from above, in their narrowest direction. Each tip leans in from below at 45° and fuses to the wall over its last layers. Needs a tip length above zero.',
+    'side_contact_ratio': 'How tall a part may stand over its holds, as a multiple of their narrowest width seen from above, before it gets a side contact. Higher means fewer side contacts.',
+    'side_contact_min_height': 'Parts shorter than this above their last hold never get a side contact, so small details are left alone.',
 }
 
 _ARTWORK = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360"
@@ -143,6 +154,9 @@ def _config_html():
                                   ('mini_pillar_diameter', 'Mini pillar diameter', 'mm'))),
                 ('Branches', (('max_branch_length', 'Maximum branch length', 'mm'),
                               ('max_tips_per_pillar', 'Maximum tips per pillar', ''))),
+                ('Side contacts', (('side_contacts', 'Side contacts', None),
+                                   ('side_contact_ratio', 'Height to base ratio', ''),
+                                   ('side_contact_min_height', 'Minimum height', 'mm'))),
                 ('Other', ((None, _EXPORT_ROWS, 'html'),)),
         )
         sections = []
@@ -187,13 +201,15 @@ It comes with no warranty.</p>
 const form=document.querySelector('form'), statusText=document.querySelector('output'), api=window.orca;
 const exportParts=form.elements.namedItem('export_separate_parts'), exportPath=form.elements.namedItem('separate_part_3mf_path');
 const footBrim=form.elements.namedItem('foot_brim'), footBrimWidth=form.elements.namedItem('foot_brim_width');
+const sideContacts=form.elements.namedItem('side_contacts'), sideFields=['side_contact_ratio','side_contact_min_height'].map(name=>form.elements.namedItem(name));
 let pending=null, saveTimeout=null, readOnly=true;
 function show(values){for(const [key,fallback] of Object.entries(defaults)){
     const field=form.elements.namedItem(key), value=values[key] ?? fallback;
     if(field.type==='checkbox')field.checked=value;else field.value=value;
 }}
 function syncConditionalFields(){exportPath.disabled=readOnly || !exportParts.checked;exportPath.required=exportParts.checked;
-    footBrimWidth.disabled=readOnly || !footBrim.checked;}
+    footBrimWidth.disabled=readOnly || !footBrim.checked;
+    for(const field of sideFields)field.disabled=readOnly || !sideContacts.checked;}
 function lock(locked){for(const field of form.querySelectorAll('input,select,button'))field.disabled=locked;syncConditionalFields();}
 lock(true);
 api.onConfig(config=>{const values={...defaults,...config}, context=api.getContext();
@@ -641,6 +657,8 @@ class _Routes:
         self.keepouts = {}
         self.pillars = []
         self.cells = defaultdict(list)
+        self.holds = defaultdict(list)  # layer index -> xy of every routed contact there (for side contacts)
+        self.sides = 0  # side contacts added
         self.members = []
         self.accepted = 0
         self.rejected = 0
@@ -825,11 +843,53 @@ class _Routes:
         if (self.attach(index, xy, plate_only, touch, island=island)
                 or self.lean(index, xy, plate_only, touch, island=island)):
             self.accepted += 1
+            self.holds[index].append(xy)
             return True
+        self.missed(index)
+        return False
+
+    def missed(self, index):
         self.rejected += 1
         height = self.layers[index].bottom
         if self.lowest_missed_z is None or height < self.lowest_missed_z:
             self.lowest_missed_z = height
+
+    def side(self, index, wall, normal, plate_only):
+        """Side contact: a tip leaning in from below and outside, its top end against the wall at xy `wall`.
+
+        `normal` points out of the model. The tip ends on the wall at the top of layer `index`, so half its
+        top layer overlaps the wall and fuses to it; leaning 45°, it moves off the wall as it goes down.
+        No vertical gap: there's nothing above it. Routed from its base like a leaned tip.
+        """
+        cfg = self.settings
+        length = cfg['tip_length']
+        if length <= 0:
+            return False
+        lean = math.radians(_SIDE_LEAN_DEGREES)
+        rise, run = length * math.cos(lean), length * math.sin(lean)
+        top = self.tops[index]
+        bottom = top - rise
+        if bottom <= self.ground:
+            return False
+        below = bisect_right(self.tops, bottom + 1e-9)  # layers wholly below the tip's base
+        end = (wall[0] + normal[0] * 0.01, wall[1] + normal[1] * 0.01)  # just off the wall, so it's clear
+        facing = math.atan2(normal[1], normal[0])
+        for turn in _SIDE_TURNS:
+            _check(self.cancelled)
+            angle = facing + math.radians(turn)
+            base = (end[0] + run * math.cos(angle), end[1] + run * math.sin(angle))
+            # the top may come right up to the wall until the tip is the xy distance clear of it
+            away = math.tan(lean) * math.cos(math.radians(turn))
+            touch = min(rise, (cfg['tip_diameter'] / 2 + cfg['xy_distance']) / away)
+            tip = _Member(base, end, bottom, top, rise, touch=touch, slant=True)
+            # like an island contact, it skips the crowding rule: the part needs it
+            if self.clear(tip) and self.attach(below, base, plate_only, top=bottom, neck=0.0, contact=False,
+                                               holds=end, island=True):
+                tip.wide = self.top_radius(self.members[-1])
+                self.members.append(tip)
+                self.accepted += 1
+                self.sides += 1
+                return True
         return False
 
     def add_pillar(self, shaft, contact=None):
@@ -974,8 +1034,115 @@ def _plan(layers, settings, threshold, plate_only, cancelled):
         # island contacts often sit on steep slopes: the whole tip may come up to the model there
         touch = settings['tip_length'] if (index, xy) in steep else -1.0
         routes.route(index, xy, plate_only, touch, island=(index, xy) in islands)
+    if settings['side_contacts']:
+        _side_contacts(routes, plate_only)
     routes.brace()
     return routes
+
+
+def _narrow(hull, part):
+    """Narrowest width of a part's holds, seen from above: (width, unit axis across it, center)."""
+    def short_side(shape):
+        xs, ys = shape.minimum_rotated_rectangle.exterior.coords.xy
+        sides = [(xs[1] - xs[0], ys[1] - ys[0]), (xs[2] - xs[1], ys[2] - ys[1])]
+        dx, dy = min(sides, key=lambda side: math.hypot(*side))
+        size = math.hypot(dx, dy)
+        return size, ((dx / size, dy / size) if size > 1e-9 else (1.0, 0.0))
+
+    if hull is None or hull.is_empty:
+        return 0.0, short_side(part)[1], part.centroid
+    if hull.geom_type == 'Polygon' and hull.area > 1e-9:
+        width, axis = short_side(hull)
+        return width, axis, hull.centroid
+    if hull.geom_type == 'LineString':
+        (x0, y0), (x1, y1) = hull.coords[0], hull.coords[-1]
+        size = math.hypot(x1 - x0, y1 - y0)
+        return 0.0, (-(y1 - y0) / size, (x1 - x0) / size), hull.centroid  # across the line
+    return 0.0, short_side(part)[1], hull.centroid  # held at one point: across the part
+
+
+def _wall_points(part, axis, center):
+    """Points on a part's outline to try for a side contact, with their outward normals.
+
+    Farthest out along the narrow direction first, on whichever side reaches farther, then the other side.
+    """
+    ring = list(part.exterior.segmentize(0.2).coords)[:-1]
+    count = len(ring)
+    if count < 3:
+        return []
+    reach = [(x - center.x) * axis[0] + (y - center.y) * axis[1] for x, y in ring]
+    sign = 1 if max(reach) >= -min(reach) else -1
+    order = sorted(range(count), key=lambda i: -sign * reach[i])
+    picks = order[:_SIDE_CANDIDATES] + order[::-1][:_SIDE_CANDIDATES]
+    points = []
+    for i in picks:
+        (px, py), (nx, ny) = ring[i - 1], ring[(i + 1) % count]
+        dx, dy = nx - px, ny - py
+        size = math.hypot(dx, dy)
+        if size < 1e-9:
+            continue
+        normal = (dy / size, -dx / size)
+        x, y = ring[i]
+        if part.contains(Point(x + normal[0] * 0.05, y + normal[1] * 0.05)):
+            normal = (-normal[0], -normal[1])
+        points.append(((x, y), normal))
+    return points
+
+
+def _side_contacts(routes, plate_only):
+    """Add side contacts to tall, thin parts that aren't held in both directions.
+
+    Follows each piece of the slice up the layers. A piece is held by its first-layer outline (on the
+    bed), its cross-section where it splits off a larger piece, and every routed contact on it. When it
+    rises at least the minimum height above its last hold, and at least the ratio times the narrowest
+    width of its holds seen from above, it gets a side contact on the narrow side.
+    """
+    cfg = routes.settings
+    ratio, least = cfg['side_contact_ratio'], cfg['side_contact_min_height']
+    near = cfg['tip_diameter']
+    tracks = []  # (shape, hull of its holds or None, height of its last hold)
+    for index, layer in enumerate(routes.layers):
+        _check(routes.cancelled)
+        z = layer.bottom
+        parts = [part for part in _parts(layer.solid, 'Polygon') if part.area >= _MIN_PART_AREA]
+        links = [[] for _ in parts]
+        children = defaultdict(list)
+        if tracks and parts:
+            tree = shapely.STRtree([track[0] for track in tracks])
+            found, previous = tree.query(parts, predicate='intersects')
+            for i, j in zip(found.tolist(), previous.tolist()):
+                links[i].append(j)
+                children[j].append(i)
+        current = []
+        for i, part in enumerate(parts):
+            prev = links[i]
+            if not prev:  # starts here: on the bed, or in mid-air
+                hull, held = (part.convex_hull if index == 0 else None), z
+            elif len(prev) == 1 and len(children[prev[0]]) > 1 and \
+                    part.area < max(parts[k].area for k in children[prev[0]]):
+                hull, held = part.convex_hull, z  # split off a larger piece: held where it leaves it
+            else:
+                hulls = [tracks[j][1] for j in prev if tracks[j][1] is not None]
+                hull = shapely.union_all(hulls).convex_hull if hulls else None
+                held = max(tracks[j][2] for j in prev)
+            spots = [xy for xy in routes.holds.get(index, ()) if part.distance(Point(xy)) <= near]
+            if spots:
+                hull = shapely.union_all([*([hull] if hull is not None else []),
+                                          shapely.MultiPoint(spots)]).convex_hull
+                held = z
+            if z - held >= least - 1e-9:
+                width, axis, center = _narrow(hull, part)
+                if z - held >= ratio * max(width, _MIN_BASE_MM) - 1e-9:
+                    for wall, normal in _wall_points(part, axis, center):
+                        if routes.side(index, wall, normal, plate_only):
+                            routes.holds[index].append(wall)
+                            hull = shapely.union_all([*([hull] if hull is not None else []), Point(wall)]).convex_hull
+                            break
+                    else:
+                        routes.missed(index)
+                    held = z  # measured afresh from here, placed or not, so a part that can't be reached isn't retried every layer
+            current.append((part, hull, held))
+        tracks = current
 
 
 def _read_solid(layer, unit):
@@ -1184,6 +1351,8 @@ class ResinPinSupports(orca.slicing.SlicingPipelineCapabilityBase):
             region.slices.append(islands, orca.host.SurfaceType.stInternal)
             layer.make_slices()
         summary = f'{routes.accepted} contacts, {len(routes.pillars)} pillars, {len(pending)} layers with pins'
+        if routes.sides:
+            summary += f' ({routes.sides} side contacts)'
         if warning:
             self._warnings.append(warning)
             summary += f'. {warning}'

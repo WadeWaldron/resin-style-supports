@@ -14,6 +14,7 @@ Based on [Resin Supports](https://github.com/danigt91/Gartov.OrcaSlicer.Plugin.R
 * **Tapered tips** that touch the model at exactly the tip diameter, with an optional vertical gap for easier removal.
 * **Angled tips.** When there's no room straight below a contact, the tip leans up to 45° to get around the model instead of being dropped.
 * **Bracing** between nearby pillars, including pillars standing on the model, and flared feet on the bed.
+* **Side contacts** (optional). Tall, thin parts with no overhang, like a staff or the edge of a cape, get tips pushed against their side when they stand too tall over what holds them.
 
 ## Requirements
 
@@ -75,6 +76,12 @@ Open **Plugins → Config → Resin Style Supports** for global settings, or **P
 
 * **Maximum branch length** (10 mm): Longest angled branch from a contact to a pillar, and the farthest apart two pillars can be and still get braced.
 * **Maximum tips per pillar** (8): Most contacts one pillar can carry.
+
+### Side contacts
+
+* **Side contacts** (off): Follows each part of the model up the layers. When a part rises too far above what holds it (the bed, the piece it split off from, or its supports), compared with how narrow those holds are seen from above, it gets a tip on its narrow side. The tip leans in from below at 45°, fuses to the wall over its last few layers, and snaps off like a normal tip. Needs a tip length above 0.
+* **Height to base ratio** (3): How tall a part may stand over its holds, as a multiple of their narrowest width. Higher means fewer side contacts.
+* **Minimum height** (3 mm): Parts shorter than this above their last hold never get a side contact.
 
 ### Other
 

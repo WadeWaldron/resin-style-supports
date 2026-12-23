@@ -172,6 +172,30 @@ def tucked_shelf(z):
     return shapely.union_all(shapes) if shapes else None
 
 
+def split_post(z):
+    """A slab that splits at Z 1 into a fat column and a thin post (r 0.4), both rising to Z 12."""
+    if z < 1:
+        return box(-8, -3, 5, 3)
+    return shapely.union_all([disc(3, -4), disc(0.4, 3)])
+
+
+def hanging_post(z):
+    """A thin post (r 0.4) that starts in mid-air at Z 2 and rises to a plate at Z 10, beside a column."""
+    shapes = [disc(2.5, -6)]
+    if 2 <= z < 10:
+        shapes.append(disc(0.4))
+    elif z >= 10:
+        shapes.append(box(-8, -2, 2, 2))
+    return shapely.union_all(shapes)
+
+
+def split_rejoin(z):
+    """A block that splits at Z 3 into a column (r 1.2) and a thin post (r 0.4), which rejoin at Z 9."""
+    if z < 3 or z >= 9:
+        return box(-3, -3, 3, 3)
+    return shapely.union_all([disc(1.2, -1.8), disc(0.4, 2)])
+
+
 MODELS = {
     'lifted boot': (lifted_boot, 11),
     'lifted hem': (lifted_hem, 6),
@@ -293,6 +317,42 @@ def main():
         leaned = sum(m.slant for m in results[name, 0.04][1].members)
         if leaned:
             print(f'{name}: {leaned} leaned tips at 0.04')
+
+    # side contacts: tall, thin parts not held in both directions get a tip against their wall (v2.6.0)
+    def side_tips(model, height, layer, **overrides):
+        layers, routes = plan(model, height, layer, **overrides)
+        _, plain = plan(model, height, layer, **{**overrides, 'side_contacts': False})
+        before = {(m.start, m.end, m.top) for m in plain.members if m.slant}
+        tips = [m for m in routes.members if m.slant and (m.start, m.end, m.top) not in before]
+        return layers, routes, plain, tips
+
+    for name, model, height, wanted in (('split post', split_post, 12, lambda m: m.end[0] > 2),
+                                        ('hanging post', hanging_post, 11, lambda m: m.end[0] > -1),
+                                        ('split rejoin', split_rejoin, 12, lambda m: m.end[0] > 1 and m.top < 9)):
+        for layer in (0.04, 0.2):
+            layers, routes, plain, tips = side_tips(model, height, layer, side_contacts=True)
+            sections = routes.sections()
+            results[name, layer] = (layers, routes, sections)  # joins the xy distance check below
+            heights = ', '.join(f'{m.top:.1f}' for m in tips)
+            print(f'{name} @ {layer}: {routes.sides} side contacts at Z {heights or "-"}, {routes.rejected} dropped')
+            check(tips and routes.sides == len(tips), f'{name} @ {layer}: expected side contacts, got {len(tips)}')
+            check(all(wanted(m) for m in tips), f'{name} @ {layer}: a side contact is on the wrong part ({heights})')
+            for m in tips:
+                lean = math.degrees(math.atan2(math.dist(m.start, m.end), m.top - m.bottom))
+                check(abs(lean - 45) < 1e-6, f'{name} @ {layer}: a side contact leans {lean:.1f}°, not 45°')
+                top = routes.indices(m)[-1]
+                solid = layers[top].solid
+                check(not solid.contains(Point(m.end)), f'{name} @ {layer}: a side contact ends inside the model')
+                tip_disc = Point(m.end).buffer(routes.settings['tip_diameter'] / 2)
+                overlap = tip_disc.intersection(solid).area / tip_disc.area
+                check(0.3 < overlap < 0.6, f'{name} @ {layer}: a side contact overlaps the wall by {overlap:.0%} of its top')
+            check(plain.sides == 0 and not any(m.slant for m in plain.members),
+                  f'{name} @ {layer}: side contacts off still added some')
+    check(plugin._settings('{}')['side_contacts'] is False, 'defaults: expected side contacts off')
+    _, routes, _, tips = side_tips(split_post, 12, 0.04, side_contacts=True, side_contact_ratio=20)
+    check(not tips, 'split post: a high ratio still added side contacts')
+    _, routes, _, tips = side_tips(split_post, 12, 0.04, side_contacts=True, tip_length=0)
+    check(not tips, 'split post: tip length 0 still added side contacts')
 
     # bracing on the model: pillars standing on the model get braced (v2.4.0)
     def braces(routes):

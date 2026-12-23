@@ -132,6 +132,16 @@ A support that runs from the model to the model is a mini pillar if it's no long
 
 * **3MF export path** (blank): Absolute path for that 3MF. Existing files are never overwritten.
 
+### Side contacts
+
+Added in v2.6.0; see [Side contacts](#side-contacts).
+
+* **Side contacts** (off): Adds tips against the sides of tall, thin parts that aren't held in both directions.
+
+* **Height to base ratio** (3): How tall a part may stand over its holds, as a multiple of their narrowest width, before it gets a side contact.
+
+* **Minimum height** (3.0 mm): Parts shorter than this above their last hold never get a side contact.
+
 ### Removed
 
 * **Contact density**: Scaled by layer height and nozzle, so it does nothing at mini layer heights. Replaced by Contact spacing.
@@ -408,6 +418,54 @@ A support standing on the model is rejected if another support standing on the m
 * Islands that only have room for a support on the model keep a straight mini pillar or pillar instead of being dropped or leaning around the rule.
 * Slightly more supports on the model near islands; slightly fewer elsewhere, where leaning used to dodge the rule.
 
+## Side contacts
+
+Added in v2.6.0. Optional, off by default.
+
+### Problem
+
+Supports only go under overhangs and islands. A tall, thin part that rises straight up (a staff, a spear, the edge of a cape) has no overhang, so it gets no support, even when it's held only by a narrow neck or by one support far below. As it gets taller the nozzle pushes it around, which shows up as ringing, blobs or a part that breaks free. Today the fix is to add small sacrificial pins to the model by hand so the plugin has something to support.
+
+A part is usually stable when it's held in both directions. What matters is how wide its holds are, seen from above, in their narrowest direction, compared with how far the part rises above them.
+
+### Rules
+
+1. **Runs after normal routing.** Contacts are placed and routed as they are today. Supports that routed count as holds, so side contacts only go where nothing else is holding a part.
+2. **Follow each part up the layers.** Each connected piece of the slice is followed from layer to layer. Pieces that merge join their holds; a smaller piece that splits off a larger one starts fresh.
+3. **What holds a part:**
+   * its outline on the first layer, if it starts on the bed;
+   * its cross-section where it splits off a larger piece;
+   * every routed support contact on it;
+   * every side contact already added to it.
+4. **The test.** The base width is the short side of the smallest rectangle around all the holds, seen from above. The height is how far the current layer is above the highest hold. A part fails when its height is at least the minimum height and at least the height-to-base ratio times the base width. A base width under 0.5 mm counts as 0.5 mm, so a part hanging from a single contact is treated as narrow, not as infinitely unstable.
+5. **Where the contact goes.** On the failing layer, at the point on the part's outline farthest out along the narrow direction of its base, on whichever side of the base that point is. That widens the base where it's weakest. The new contact counts as a hold from then on.
+6. **The contact is a tip pushed against the wall.** A leaned tip (see [Angled tips](#angled-tips)) comes up from below and outside the part, aimed at the wall point. It always leans 45°, pointing straight out from the wall first, then turned 30° and 60° either way if that's blocked. A steeper tip would run along the wall and fuse to it over most of its length. Its top end is centred on the wall, so half its top layer overlaps the wall; leaning 45°, it moves off the wall as it goes down, so only its last few layers fuse. Below that it keeps the xy distance like any tip. That small overlap is where it breaks off, like the narrow end of a normal tip. There's no top Z gap, since there's nothing above the tip. The tip is the tip length long and keeps its taper.
+7. **Routed like any leaned tip.** From the base of the tip: a straight pillar to the bed or the model, a branch to a pillar, or a branch to the bed. Never a mini pillar. Bracing, maximum branch length, maximum tips per pillar and on build plate only apply as usual. Like island contacts, side contacts skip the crowding rule: the part needs them, and the supports already holding it are usually close by.
+8. **If the spot is blocked.** Try the next 5 points out along the same side of the outline (0.2 mm apart), then the 6 farthest out on the other side. If none route, the part is skipped and counted with the dropped contacts, and its height is measured afresh from that layer, so it's tried again once it has risen another minimum height.
+9. **Needs a tip.** With tip length 0 there's no tip to lean, so no side contacts are added.
+
+### Settings
+
+* **Side contacts** (off, `side_contacts`): Turns this pass on.
+* **Height to base ratio** (3, `side_contact_ratio`, 0.5 to 50): How tall a part may stand over its holds, as a multiple of their narrowest width, before it gets a side contact. Higher means fewer side contacts.
+* **Minimum height** (3.0 mm, `side_contact_min_height`, 0.5 to 100 mm): Parts are never given a side contact until they're at least this tall above their last hold, so small details are left alone.
+
+Tip size comes from the existing tip diameter and tip length. Orca has no matching settings, so these use the plugin's own names.
+
+### Effects
+
+* Tall, thin parts get held without editing the model. On a tilted mini at 0.04 mm (ratio 3), 6 side contacts went in the same places as 4 hand-placed pins, plus one on a part near the top and one on a small piece hanging from a single contact. Ratio 5 would put 4 and miss two of the hand-placed spots.
+* Each side contact leaves a small mark on a side surface, the same as a hand-placed pin.
+* Slicing does extra work only when this is on: one pass over the layers plus routing for each side contact. On that mini it added about 0.1 s.
+
+### Open questions
+
+* **Narrowing without a split.** A part that narrows from a wide base without splitting (a thin post on a slab, with nothing beside it) keeps the slab's outline as its hold, so it's never treated as thin. Its own cross-section isn't counted as a hold. Parts that split off a larger piece, the usual case on a figure, are handled.
+
+* **Pieces on one contact.** A piece hanging from a single contact counts as 0.5 mm wide, so it gets a side contact as soon as it's 3 mm tall. That may be more than needed.
+* **Height on the part.** The contact goes on the first layer that fails, so it sits low on the free part. Hand-placed pins sometimes sit higher. Measuring at the top of each part instead is an option.
+* **Merging.** When pieces merge, their holds are combined and the merged part is measured from the most recent of their last holds. That's generous to a loose piece joining a well-held one, which is usually right, since the join itself holds it.
+
 ## Implementation checklist
 
 * Rename the plugin in the script header to "Resin Style Supports" so it can be installed next to the original. Bump the version.
@@ -442,6 +500,13 @@ Test models (all in the harness), plus a flared underside from the Background te
 * Every existing model with no islands keeps the same contacts.
 
 * Vertical contact gap (v2.2.0): with 0, 1 and 2 layers, at 0.04 and 0.2 mm layers, each tip stops exactly that many whole layers below its contact. Fractional and out-of-range gaps are rejected. The model results above use xy distance 0.35 mm and gap 0 so they stay comparable with earlier versions; at the v2.2.0 defaults (0.3 mm, 1 layer, on build plate only) every model still routes, with the same counts or within one or two contacts.
+
+* Side contacts (v2.6.0), at 0.04 and 0.2 mm with the setting on:
+  * Split post: a slab that splits at Z 1 into a fat column and a 0.8 mm post rising to Z 12. The post gets 3 side contacts (Z 4, 7, 10); the column gets none.
+  * Hanging post: a 0.8 mm post starting in mid-air at Z 2, rising to a plate at Z 10, beside a 5 mm column. The post gets 2 (Z 5, 8). With a 3 mm column instead, the column also got one at Z 9, which is what the rule says.
+  * Split rejoin: a block that splits at Z 3 into a column and a 0.8 mm post that rejoin at Z 9. One side contact on the post at Z 6, none after the rejoin.
+  * Every side contact leans exactly 45°, ends just outside the wall, and its top layer overlaps the wall by 30–60% of its area. The xy distance check passes. Ratio 20 and tip length 0 add none. With the setting off (the default), no side contacts and every existing model's counts are unchanged.
+  * Real tilted mini at 0.04 mm: 6 side contacts, matching a test script's placement; routed contacts 75 → 81, dropped unchanged at 2.
 
 * Short pillar under a leaned tip (v2.5.0): tucked shelf model, an island at Z 5 beside a post up to Z 4.8, over a shelf at Z 3, build plate only off. The island gets a 45° leaned tip on a pillar shorter than its landing taper (1.29 mm at 0.04 mm layers, 1.13 mm at 0.2). The tip is never wider than the pillar's top layer (1.12 vs 1.13 mm, 0.95 vs 1.07 mm); without the limit it was 1.17 mm on the 1.13 mm pillar. On a real mini, a leaned tip on a 0.75 mm pillar now widens to 0.78 mm instead of 1.2 mm.
 
