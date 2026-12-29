@@ -4,6 +4,10 @@ An OrcaSlicer plugin that adds resin-style point supports to FDM prints: thin pi
 
 ![A miniature in Orca's preview, held up by thin branching pillars with braces between them](docs/preview.png)
 
+The same miniature, printed and painted. It's about 32 mm tall, printed with a 0.2 nozzle at 0.04 mm layers:
+
+<img src="docs/painted.jpg" alt="The painted miniature on a round base, holding up a glowing lantern in one hand and a pistol in the other" width="450">
+
 Based on [Resin Supports](https://github.com/danigt91/Gartov.OrcaSlicer.Plugin.ResinSupports) by Gartov, a Python port of the [pin support generator](https://github.com/stavroskasidis/BambuStudio-ResinSupports) by Stavros Kasidis and BambuStudio contributors.
 
 ## What it does
