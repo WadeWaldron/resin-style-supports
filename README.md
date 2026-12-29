@@ -54,8 +54,6 @@ For how it decides all this, see the [design doc](resin_style_supports_design.md
 2. In OrcaSlicer, open **Plugins → Install local plugin** and pick the file.
 3. To update, install the new file the same way.
 
-**Working from a clone of this repo on macOS:** after the first install through Orca, `./deploy.sh` runs the tests and copies the plugin straight into Orca's plugin folder. Close Orca first. It needs [uv](https://docs.astral.sh/uv/) for the tests and `jq`; `./deploy.sh --skip-tests` skips the tests.
-
 ## Use
 
 1. In **Process settings**, add **Resin Style Supports** under **Slicing Pipeline Plugin**.
@@ -139,6 +137,16 @@ None, apart from **Enable support**, which must be off. It also reads the nozzle
 * **Make overhangs printable** (Orca, under Quality → Overhangs) at about 70° fills in many tiny overhangs, so they need no pins. In my testing, 70° was barely noticeable but eliminated some of the questionable spots on the model. It changes the model slightly.
 
 * **Pins print as model walls,** so model speed and wall count apply to them too.
+
+## Development
+
+You only need this section if you're changing the plugin's code. To use the plugin, follow [Install](#install) instead.
+
+`deploy.sh` is a macOS script for trying out code changes in Orca. It runs the tests, and if they pass, it replaces the copy of the plugin installed in Orca with the one from your clone of this repo. It can't do the first install, so install the plugin through Orca once before you use it.
+
+1. Install [uv](https://docs.astral.sh/uv/), which runs the tests, and `jq`.
+2. Close Orca.
+3. Run `./deploy.sh`, or `./deploy.sh --skip-tests` to skip the tests.
 
 ## License
 

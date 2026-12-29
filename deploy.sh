@@ -1,9 +1,12 @@
 #!/bin/bash
-# Copies the Resin Style Supports plugin from this folder into Orca Slicer.
-# Usage: ./deploy.sh              run the tests, then deploy (close Orca first)
-#        ./deploy.sh --skip-tests deploy without running the tests
-# The plugin has to have been installed once through Orca (Plugins > Install local plugin),
-# so Orca has its install record. After that, this script replaces the file and updates the version.
+# Development tool, macOS only: tries out code changes to Resin Style Supports in OrcaSlicer.
+# To just use the plugin, install it through Orca instead (Plugins > Install local plugin).
+#
+# Replaces the copy of the plugin installed in Orca with the one in this folder, and updates the
+# version in Orca's install record. It can't do the first install: Orca creates that record.
+#
+# Usage: ./deploy.sh              run the tests, then replace the installed copy (close Orca first)
+#        ./deploy.sh --skip-tests replace it without running the tests
 set -euo pipefail
 
 NAME="resin_style_supports"
@@ -20,7 +23,7 @@ fi
 
 if [[ ! -f "$STATE" ]]; then
   echo "The plugin isn't installed in Orca yet. Install it once with Plugins > Install local plugin," >&2
-  echo "picking $SOURCE, then use this script for updates." >&2
+  echo "picking $SOURCE. This script only updates a plugin that's already installed." >&2
   exit 1
 fi
 
