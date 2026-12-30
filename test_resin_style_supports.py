@@ -920,6 +920,34 @@ def test_new_parts():
         check(len(kept) == 1 and abs(kept[0] - 12) < 0.3, f'a step in a slab @ {layer}: contacts at {kept}, expected Z 12')
 
 
+def test_unheld_piece():
+    """A tiny piece with no contact that joins a part doesn't restart the height the part is measured from."""
+    for layer in (0.04, 0.2):
+        def model(z, sliver=True):
+            joins = 5 + layer  # the sliver starts in mid-air at Z 5, and the column widens to take it in one layer later
+            if sliver and 5 <= z < joins:
+                return shapely.union_all([floating(disc(0.75), 15)(z), disc(0.08, 0.86)])
+            return shapely.union_all([floating(disc(0.75), 15)(z) or shapely.Polygon(), disc(0.12, 0.8) if joins <= z < joins + layer else shapely.Polygon()])
+        found = []
+        for shape in (model, lambda z: model(z, sliver=False)):
+            layers, routes = plan(shape, 18, layer, tip_diameter=0.4, side_contacts=True)
+            found.append([round(m.top, 2) for m in routes.members if m.slant])
+            pieces = max(len(list(plugin._parts(one.solid, 'Polygon'))) for one in layers if 4.9 < one.middle < 5.3)
+            check(pieces == (2 if len(found) == 1 else 1), f'unheld piece @ {layer}: the model has {pieces} pieces at Z 5')
+        print(f'unheld piece @ {layer}: side contacts at {found[0]}, without it {found[1]}')
+        check(found[0] and found[0] == found[1],
+              f'unheld piece @ {layer}: it moved the side contacts from {found[1]} to {found[0]}')
+
+
+def test_contact_on_model_edge():
+    """A contact exactly on the model's edge has no gap to bridge there, and doesn't crash."""
+    underside = plugin._Underside.__new__(plugin._Underside)
+    underside.model, underside.span = shapely.union_all([box(-3, -1, -1, 1), box(1, -1, 3, 1)]), 3
+    underside.under = box(-3, -1, 3, 1)
+    check(not underside.crosses_gap((-1.0, 0.0), (-1.0, 0.0)), 'contact on the model edge: counted as a bridge')
+    check(underside.crosses_gap((0.0, 0.0), (-1.0, 0.0)), 'contact between two posts: not counted as a bridge')
+
+
 def test_short_pillars():
     """Mini pillars and other short pillars on the model carry no branches. Checks every plan the other tests ran."""
     short = 0
@@ -1119,7 +1147,7 @@ def main():
     for test in (test_models, test_sampling, test_flat_bottoms, test_thin_edges, test_specks, test_leave_out, test_orca,
                  test_build_plate_only,
                  test_steady, test_tip_shape, test_settings, test_feet, test_foot_brim, test_angled_tips,
-                 test_outline_box, test_crowding, test_side_contacts, test_own_part, test_new_parts, test_bracing, test_brace_length,
+                 test_outline_box, test_crowding, test_side_contacts, test_own_part, test_new_parts, test_unheld_piece, test_contact_on_model_edge, test_bracing, test_brace_length,
                  test_brace_need, test_brace_crossing, test_merging, test_short_pillars, test_xy_distance, test_no_late_modules):  # last: they check everything the others ran
         test()
     if failures:

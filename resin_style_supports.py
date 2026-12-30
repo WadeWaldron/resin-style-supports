@@ -6,7 +6,7 @@
 # name = "Resin Style Supports"
 # description = "Resin-style point supports for FDM overhangs in OrcaSlicer 2.5.3, based on Resin Supports by Gartov. USE: In Process settings, add Resin Style Supports under Slicing Pipeline Plugin (not G-code post-processing). Turn native Enable support off. Slice and check Preview under model wall line types, not Support: pins use the model's filament and extrusion settings. CONFIGURE: Plugins > Config > Resin Style Supports for global settings, or Process > Plugin Configuration > Configure for a process override. Hover over a setting for its range and default. All support settings, including threshold angle, support/object xy distance and on build plate only, are set here, not in OrcaSlicer. Click Save settings, then re-slice."
 # author = "Wade Waldron, based on Resin Supports by Gartov"
-# version = "3.0.0"
+# version = "3.0.1"
 # type = "slicing-pipeline"
 # ///
 """Resin Style Supports for OrcaSlicer 2.5.3.
@@ -641,6 +641,8 @@ class _Underside:
 
     def crosses_gap(self, start, end):
         """True if the line through start and end runs from model to model under the part, like a bridge."""
+        if math.dist(start, end) < 1e-9:  # a contact right on the model's edge: no gap, and no direction to follow
+            return False
         along = np.subtract(end, start) / math.dist(start, end)
         left, low, right, high = self.model.bounds
         length = math.hypot(right - left, high - low) + self.span
@@ -1679,7 +1681,8 @@ def _steady(routes, plate_only):
                                      or part.area < max(parts[index][k].area for k in siblings)):
                 track = _Track(part, part.convex_hull, z)  # a new part, like a post on a slab: held where it starts
             else:
-                latest = max((tracks[j] for j in prev), key=lambda old: old.held)
+                # a piece that nothing holds yet doesn't restart the height when it joins
+                latest = max((tracks[j] for j in prev), key=lambda old: (old.hull is not None, old.held))
                 hull = latest.hull if len(prev) == 1 else _widen(*(tracks[j].hull for j in prev))
                 track = _Track(part, hull, latest.held, all(tracks[j].pins for j in prev), latest.side, any(tracks[j].reported for j in prev))
             spots = [xy for xy in routes.holds.get(index, ()) if part.distance(Point(xy)) <= tip]
