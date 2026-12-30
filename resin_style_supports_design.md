@@ -291,8 +291,9 @@ A tall pillar bends more the longer it stands with nothing holding it, so braces
 2. **Which neighbour.** Any pillar within the maximum brace length and at least one pillar diameter away. The ones tall enough for a whole diagonal between the two feet and their own top come first, nearest to farthest. The shorter ones are tried only if none of those work, also nearest first: a short pillar isn't much to lean on, but it's better than nothing.
 3. **Where it goes.** At 45°, with each end between the foot or landing and one tip length below the top of the pillar it meets. So a brace can rise from a short pillar to a point on a tall one well above the short one's top. It meets the pillar that needs it as high as it can within the limit, or if nothing fits there, as low as it can above it. It never runs beside a brace between the same two pillars that's less than half a diagonal away.
 4. **When it stops.** When no stretch is too long, or no neighbour can shorten the ones that are. The part of a pillar that rises well above all its neighbours stays bare, held only by its branches.
-5. **Single or crossed.** Pillars up to half the maximum brace length apart get one diagonal at a time. Farther apart, each brace is a cross: the opposite diagonal goes in too, where it fits and is clear of the model.
-6. **Bed and model pillars** can brace to each other. Mini pillars are never braced.
+5. **Single or crossed.** Pillars up to half the maximum brace length apart get one diagonal at a time. Farther apart, each brace is a cross: the opposite diagonal goes in too, starting at the same height on the other pillar. Until a brace meets something, its free end sways under the nozzle, and the longer it is the worse it gets. The two halves of a cross meet in the middle at the same height and steady each other, so neither runs free for more than half its length.
+6. **Half a cross.** When the whole opposite diagonal doesn't fit, because the pillar it rises to is too short or the model is in the way, only its lower half goes in: from its own pillar to where the two meet. They line up exactly at that height, so it ends inside the long brace. Its upper half isn't needed, since the long brace is steady once they've met. If the lower half doesn't fit either, the long brace stands alone. Half braces go in last, so they never change where whole braces go, and are skipped where another brace between the same two pillars already crosses the long one: one that starts less than half a diagonal higher or lower on the other pillar.
+7. **Bed and model pillars** can brace to each other. Mini pillars are never braced.
 
 ## Feet and foot brim
 
@@ -313,6 +314,8 @@ Orca's own brim is built around the model's first layer, so on a lifted mini it 
 * **Leaning parts.** A part's lean isn't measured, only its height over its holds. A lower height to base ratio makes up for it by adding contacts more often.
 
 * **Long blades.** One side contact per height steadies the middle, but the ends of a very long blade could still flex.
+
+* **Lone long braces.** Where not even half a cross fits, a long brace has nothing to steady it on the way. With 1.2 mm pillars, braces about 10 mm long print cleanly, and at about 15 mm the free end starts to wobble. At the default maximum brace length, a lone brace can be up to 21 mm long.
 
 * **Gradual narrowing.** A part that tapers slowly into a thin post never drops to under half its size from one layer to the next, so it keeps the wide base as its hold and isn't treated as thin.
 

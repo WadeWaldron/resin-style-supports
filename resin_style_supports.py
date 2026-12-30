@@ -6,7 +6,7 @@
 # name = "Resin Style Supports"
 # description = "Resin-style point supports for FDM overhangs in OrcaSlicer 2.5.3, based on Resin Supports by Gartov. USE: In Process settings, add Resin Style Supports under Slicing Pipeline Plugin (not G-code post-processing). Turn native Enable support off. Slice and check Preview under model wall line types, not Support: pins use the model's filament and extrusion settings. CONFIGURE: Plugins > Config > Resin Style Supports for global settings, or Process > Plugin Configuration > Configure for a process override. Hover over a setting for its range and default. All support settings, including threshold angle, support/object xy distance and on build plate only, are set here, not in OrcaSlicer. Click Save settings, then re-slice."
 # author = "Wade Waldron, based on Resin Supports by Gartov"
-# version = "3.0.1"
+# version = "3.1.0"
 # type = "slicing-pipeline"
 # ///
 """Resin Style Supports for OrcaSlicer 2.5.3.
@@ -93,7 +93,7 @@ _HELP = {
     'threshold_angle': 'Overhangs flatter than this, measured from horizontal, get contacts. Same meaning as OrcaSlicer\'s Threshold angle, but set only here.',
     'vertical_contact_gap_layers': 'Number of empty layers between the tip and the model above it. Zero means tips touch the model. One layer snaps off cleanly on minis.',
     'xy_distance': 'Horizontal gap kept between the model and every pin. Pins only come closer at the very top of a contact and where a pillar lands on the model.',
-    'max_brace_length': 'Farthest apart two pillars can be, center to center, and still get braced. Half this is the longest stretch of pillar left without a brace, so lower values add more braces. Pillars farther apart than half this are braced with crosses, closer ones with single diagonals. Zero means no bracing.',
+    'max_brace_length': 'Farthest apart two pillars can be, center to center, and still get braced. Half this is the longest stretch of pillar left without a brace, so lower values add more braces. Pillars farther apart than half this are braced with crosses (or half crosses, where a whole one doesn\'t fit), closer ones with single diagonals. Zero means no bracing.',
     'on_build_plate_only': 'On: all supports stand on the bed, with nothing standing on the model (no mini pillars). Off: supports may also stand on the model when no route to the bed works.',
     'height_to_base_ratio': 'How tall a part may stand over its holds (contacts, the bed, or the piece it split off from), as a multiple of their narrowest width seen from above, before it gets more contacts. They lean in from below at 45°, or stand upright under a nearly flat surface. Higher means fewer.',
     'side_contacts': 'Lets the plugin hold a part by its walls when it gets too tall. When off, only surfaces that lean outward are used. Each tip leans in from below at 45° and fuses to the wall over its last layers, which can leave marks. Needs a tip length above zero.',
@@ -1205,6 +1205,7 @@ class _Routes:
         highs = [shaft.top - cfg['tip_length'] for shaft in shafts]
         met = [[] for _ in shafts]  # heights where braces meet each pillar
         placed = defaultdict(list)  # (from, to) -> heights where braces between them start
+        lone = []  # long braces whose opposite one didn't fit: (from, to, height where it starts, distance)
 
         def diagonal(low, high, bottom, distance):
             """A brace rising from one pillar to another, or None if it misses either, hits the model or doubles one up."""
@@ -1214,6 +1215,15 @@ class _Routes:
             if any(abs(bottom - other) < distance / 2 for other in placed[low, high]):
                 return None
             brace = _Member(shafts[low].start, shafts[high].start, bottom, bottom + distance, contact=False)
+            return brace if self.clear(brace) else None
+
+        def half(low, high, bottom, distance):
+            """The lower half of a diagonal that doesn't fit whole, up to where it meets the opposite one, or None."""
+            if (not lows[low] - 1e-6 <= bottom <= highs[low] + 1e-6
+                    or any(abs(bottom - other) < distance / 2 for other in placed[low, high])):
+                return None
+            middle = tuple((a + b) / 2 for a, b in zip(shafts[low].start, shafts[high].start))
+            brace = _Member(shafts[low].start, middle, bottom, bottom + distance / 2, contact=False)
             return brace if self.clear(brace) else None
 
         def shorten(index, near, start, stop):
@@ -1235,6 +1245,8 @@ class _Routes:
                             opposite = diagonal(high, low, bottom, distance)
                             if opposite:
                                 found.append((high, low, opposite))
+                            else:
+                                lone.append((low, high, bottom, distance))
                         for one, two, member in found:
                             self.members.append(member)
                             placed[one, two].append(member.bottom)
@@ -1261,6 +1273,12 @@ class _Routes:
                     break
                 if not shorten(index, near, *bare):
                     done = bare[1]
+        # last, so they don't change where whole braces go: only where nothing between the two pillars crosses a long one
+        for low, high, bottom, distance in lone:
+            brace = half(high, low, bottom, distance)
+            if brace:
+                self.members.append(brace)
+                placed[high, low].append(bottom)
 
     def sections(self):
         cfg = self.settings
