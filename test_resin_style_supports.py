@@ -1116,6 +1116,45 @@ def test_brace_crossing():
               f'pillars {apart} mm apart, brace length {brace}: {pairs} of {len(found)} diagonals are crossed')
 
 
+def test_half_crosses():
+    """Where a whole cross doesn't fit, the lower half of the opposite brace goes in, up to the long one."""
+    def brace(tops, apart=12.0, wall=None):
+        layers = [plugin._Slice(i * 0.2, (i + 1) * 0.2, wall(i * 0.2) if wall else shapely.Polygon()) for i in range(200)]
+        settings = plugin._settings('{}')
+        routes = plugin._Routes(layers, settings, lambda: False)
+        for x, top in zip((0.0, apart), tops):
+            routes.add_pillar(plugin._Member((x, 0.0), (x, 0.0), 0.0, float(top), foot=True))
+        routes.brace()
+        whole = braces(routes)
+        halves = [m for m in routes.members if not m.contact and m.start != m.end and m not in whole]
+        check(all(routes.clear(m) for m in whole + halves), f'half crosses {tops}: a brace runs into the model')
+        for m in halves:  # each meets a whole brace coming the other way, at the same height, and stops there
+            met = [w for w in whole if w.end == m.start and abs(w.bottom - m.bottom) < 1e-6]
+            middle = m.bottom + apart / 2
+            check(len(met) == 1 and math.dist(met[0].center(middle), m.center(middle)) < 1e-6
+                  and abs(m.top - middle) < 1e-6,
+                  f'half crosses {tops}: a half brace does not meet the long one')
+        return whole, halves
+
+    whole, halves = brace((30, 11))
+    check(whole and len(halves) == len(whole), f'half crosses, short pillar: {len(halves)} halves for {len(whole)} long braces')
+    whole, halves = brace((30, 30))
+    check(whole and not halves, f'half crosses, tall pillars: expected whole crosses, got {len(halves)} halves')
+    # the first long brace has no whole opposite, but a later one crosses it: no half needed there
+    whole, halves = brace((32, 20.5), apart=10.0)
+    crossed = [w for w in whole if any(o.start == w.end and abs(o.bottom - w.bottom) < 5 for o in whole)]
+    check(crossed and all(all(m.start != w.end or abs(m.bottom - w.bottom) > 1e-6 for m in halves) for w in crossed),
+          'half crosses: a half brace beside a whole one that already crosses the long brace')
+    whole, halves = brace((30, 11), apart=7)
+    check(whole and not halves, f'half crosses, close pillars: expected single braces, got {len(halves)} halves')
+    # a block beside the short pillar, from above the crossing up: only the upper half of the opposite brace is in the way
+    whole, halves = brace((14, 30), wall=lambda z: box(1.5, -1, 2.5, 1) if 8 < z < 14 else shapely.Polygon())
+    check(whole and halves, 'half crosses, upper half blocked: no half brace')
+    # a block just above the foot of the tall pillar, where the opposite brace starts out
+    whole, halves = brace((30, 11), wall=lambda z: box(1.5, -1, 2.5, 1) if z < 5 else shapely.Polygon())
+    check(whole and not any(m.bottom < 3 for m in halves), 'half crosses, lower half blocked: a half brace got in')
+
+
 def test_xy_distance():
     """No pin comes within the xy distance of the model, except at the top of a contact or where it lands."""
     gap = BASELINE['xy_distance']
@@ -1148,7 +1187,7 @@ def main():
                  test_build_plate_only,
                  test_steady, test_tip_shape, test_settings, test_feet, test_foot_brim, test_angled_tips,
                  test_outline_box, test_crowding, test_side_contacts, test_own_part, test_new_parts, test_unheld_piece, test_contact_on_model_edge, test_bracing, test_brace_length,
-                 test_brace_need, test_brace_crossing, test_merging, test_short_pillars, test_xy_distance, test_no_late_modules):  # last: they check everything the others ran
+                 test_brace_need, test_brace_crossing, test_half_crosses, test_merging, test_short_pillars, test_xy_distance, test_no_late_modules):  # last: they check everything the others ran
         test()
     if failures:
         print('\nFAILED')

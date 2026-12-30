@@ -102,7 +102,7 @@ These are starting points and haven't been tested as thoroughly as the defaults.
 
 * **Foot brim width** (3 mm): A single-layer brim on the first layer around every pillar foot on the bed, so lone pillars carrying many branches stay down. Brims close together merge. 0 turns it off.
 
-* **Maximum brace length** (15 mm): Tall pillars are braced to their neighbours. This is the farthest apart two pillars can be, center to center, and still get braced. Half of it is the longest stretch of pillar left without a brace, wherever a neighbour can reach. Raise it if a tall pillar stands alone; lower it for more braces. 0 turns bracing off.
+* **Maximum brace length** (15 mm): Tall pillars are braced to their neighbours. This is the farthest apart two pillars can be, center to center, and still get braced. Half of it is the longest stretch of pillar left without a brace, wherever a neighbour can reach. Pillars more than half this apart get crossed braces, or half a cross where a whole one doesn't fit. Lower it for more braces. Raising it isn't recommended: a long brace with nothing to steady it on the way gets wobbly. 0 turns bracing off.
 
 * **Support/object xy distance** (0.3 mm): Sideways gap between the model and every pin, except at the very top of a contact and where a pillar lands on the model.
 
